@@ -189,7 +189,7 @@ pub fn is_installer(name: &str) -> bool {
 }
 
 /// Una app añadida por el usuario a partir de un archivo de su último release.
-pub fn custom(repo: &str, repo_id: u64, version: &str, file: &str, installer: bool) -> App {
+pub fn custom(repo: &str, repo_id: u64, about: &str, version: &str, file: &str, installer: bool) -> App {
     let name = repo.rsplit('/').next().unwrap_or(repo).to_owned();
     let kind = match (file.to_ascii_lowercase().ends_with(".msi"), installer) {
         (true, _) => Kind::Msi,
@@ -197,9 +197,11 @@ pub fn custom(repo: &str, repo_id: u64, version: &str, file: &str, installer: bo
         _ => Kind::Portable,
     };
     let update = vec![file.replace(version, "{v}")];
+    // Con el nombre que le da su autor se reconoce una copia que ya esté abierta.
+    let exe = if file.contains(version) { format!("{name}.exe") } else { file.to_owned() };
     App {
         id: format!("github-{repo_id}"),
-        about: repo.to_owned(),
+        about: if about.trim().is_empty() { repo.to_owned() } else { brief(about) },
         repo: repo.to_owned(),
         repo_id,
         kind,
@@ -207,12 +209,24 @@ pub fn custom(repo: &str, repo_id: u64, version: &str, file: &str, installer: bo
         update,
         fresh: Vec::new(),
         key: String::new(),
-        exe: if kind == Kind::Portable { format!("{name}.exe") } else { String::new() },
+        exe: if kind == Kind::Portable { exe } else { String::new() },
         args: Vec::new(),
         custom: true,
         personal: false,
         name,
     }
+}
+
+/// La primera frase de la descripción, para que quepa en una línea.
+fn brief(about: &str) -> String {
+    const MAX: usize = 80;
+    let line = about.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim();
+    let first = line.split(". ").next().unwrap_or(line).trim_end_matches('.');
+    if first.chars().count() <= MAX {
+        return first.to_owned();
+    }
+    let cut: String = first.chars().take(MAX).collect();
+    format!("{}…", cut.rsplit_once(' ').map_or(cut.as_str(), |(start, _)| start))
 }
 
 /// Tipo de instalador por la marca que deja quien lo empaqueta. Si no se reconoce, no se lanza en silencio.
@@ -248,8 +262,18 @@ mod tests {
     fn only_windows_files_are_offered() {
         let names = list(&["app.exe", "app-1.2.0-setup.exe", "app-arm64.exe", "app.dmg", "app-linux.zip", "app.msi"]);
         assert_eq!(candidates(&names), ["app-1.2.0-setup.exe", "app.msi", "app.exe"]);
-        let app = custom("x/app", 7, "1.2.0", "app-1.2.0-setup.exe", true);
+        let app = custom("x/app", 7, "", "1.2.0", "app-1.2.0-setup.exe", true);
         assert_eq!((app.update[0].as_str(), app.kind), ("app-{v}-setup.exe", Kind::Visible));
+    }
+
+    #[test]
+    fn a_loose_program_keeps_its_own_name_and_description() {
+        let about = "Lightweight Armoury Crate alternative for Asus laptops with nearly the same functionality. Works with ROG.";
+        let app = custom("seerge/g-helper", 600_246_354, about, "0.291", "GHelper.exe", false);
+        assert_eq!((app.exe.as_str(), app.kind), ("GHelper.exe", Kind::Portable));
+        assert_eq!(app.about, "Lightweight Armoury Crate alternative for Asus laptops with nearly the same…");
+        let app = custom("x/tool", 7, "", "1.2.0", "tool-1.2.0-x64.exe", false);
+        assert_eq!((app.exe.as_str(), app.about.as_str()), ("tool.exe", "x/tool"));
     }
 
     #[test]

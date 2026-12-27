@@ -1,6 +1,6 @@
 # Solera
 
-Gestor de apps de GitHub para Windows, en Rust. Instala tu lista de apps y las mantiene al día, pero deja reposar cada versión antes de ponerla.
+Un hub para instalar y actualizar con prudencia las apps que usas de GitHub, en Windows. Pegas el enlace de un proyecto y Solera se encarga del resto, pero deja reposar cada versión antes de ponerla: si sale rota o comprometida, hay unos días para que alguien lo note.
 
 - **Al salir una versión:** aparece en la lista, sin avisar.
 - **A los 3 días:** avisa.
@@ -8,9 +8,21 @@ Gestor de apps de GitHub para Windows, en Rust. Instala tu lista de apps y las m
 
 Los plazos se cambian en Ajustes, y cada app puede ir sin espera o instalar solo cuando se pide.
 
-## Apps incluidas
+## Añadir una app
 
-rustyfiles, Aeri (antes ytm-rs) y Zed. Rays Tuner va en «Personales», que no entra en «Instalar todo» ni en la lista que se comparte. Con «Añadir» se suma cualquier proyecto que publique un `.exe` o `.msi` de 64 bits en sus releases.
+Pulsa «Añadir de GitHub» y pega el enlace, por ejemplo `https://github.com/seerge/g-helper`. Vale cualquier proyecto público que publique en sus releases un `.exe` o un `.msi` de 64 bits. Si solo publica un `.zip`, todavía no.
+
+Solo cuentan las versiones estables. Las que el autor marca como «Pre-release» o etiqueta como `-beta`, `-rc` o `-nightly` se descartan.
+
+Usa el proyecto original y no un fork, y añade solo autores de los que te fíes.
+
+Solera puede apagar la actualización propia de rustyfiles, Aeri y Zed. En las apps que añadas tú, eso se apaga desde la propia app.
+
+## Vienen de serie
+
+rustyfiles, Aeri (antes ytm-rs) y Zed. Rays Tuner va en «Personales», que no entra en «Instalar todo» ni en la lista que se comparte.
+
+La lista se guarda y se abre desde Ajustes, para llevarla a otra PC o pasársela a alguien.
 
 ## Cómo protege
 
