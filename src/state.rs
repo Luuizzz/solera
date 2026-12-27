@@ -85,6 +85,8 @@ struct Shared {
     repo: String,
     repo_id: u64,
     #[serde(default)]
+    about: String,
+    #[serde(default)]
     file: String,
     #[serde(default)]
     installer: bool,
@@ -150,7 +152,8 @@ impl State {
         let shared = |a: App| {
             let file = if a.custom { a.update.first().cloned().unwrap_or_default() } else { String::new() };
             let installer = a.custom && a.kind != catalog::Kind::Portable;
-            Shared { repo: a.repo, repo_id: a.repo_id, file, installer }
+            let about = if a.custom && a.about != a.repo { a.about } else { String::new() };
+            Shared { repo: a.repo, repo_id: a.repo_id, about, file, installer }
         };
         let list = List { solera: 1, apps: self.apps().into_iter().filter(|a| !a.personal).map(shared).collect() };
         write(path, &serde_json::to_string_pretty(&list)?)
@@ -168,7 +171,7 @@ impl State {
             let known = catalog::builtin().into_iter().any(|a| a.repo_id == s.repo_id);
             let plain = !s.file.contains(['/', '\\']) && catalog::candidates(std::slice::from_ref(&s.file)).len() == 1;
             if known || plain {
-                self.add(catalog::custom(&repo, s.repo_id, "{v}", &s.file, s.installer));
+                self.add(catalog::custom(&repo, s.repo_id, &s.about, "{v}", &s.file, s.installer));
             }
         }
         Ok(self.apps().len() - before)
@@ -183,7 +186,7 @@ mod tests {
     fn a_list_travels_to_another_computer() {
         let dir = std::env::temp_dir().join(format!("solera-lista-{}", std::process::id()));
         let mut mine = State::default();
-        mine.add(catalog::custom("x/app", 7, "1.2.0", "app-1.2.0-setup.exe", true));
+        mine.add(catalog::custom("x/app", 7, "Una app", "1.2.0", "app-1.2.0-setup.exe", true));
         mine.remove("zed");
         let path = dir.join("lista.json");
         mine.export(&path).unwrap();

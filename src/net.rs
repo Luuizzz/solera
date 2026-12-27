@@ -55,10 +55,12 @@ impl Net {
         self.json(&format!("/repositories/{repo_id}/releases?per_page=40"))
     }
 
-    pub fn repo_id(&self, repo: &str) -> Result<(u64, String), String> {
+    /// Identificador, nombre actual y descripción.
+    pub fn repo(&self, repo: &str) -> Result<(u64, String, String), String> {
         let found = self.json(&format!("/repos/{repo}"))?;
         let name = found["full_name"].as_str().unwrap_or(repo).to_owned();
-        found["id"].as_u64().map(|id| (id, name)).ok_or_else(|| "No encontré ese repositorio.".into())
+        let about = found["description"].as_str().unwrap_or_default().to_owned();
+        found["id"].as_u64().map(|id| (id, name, about)).ok_or_else(|| "No encontré ese repositorio.".into())
     }
 
     /// Descarga en `to` y borra el archivo si no coincide con el SHA-256 publicado.

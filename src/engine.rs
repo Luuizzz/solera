@@ -54,6 +54,7 @@ pub struct Probe {
     pub busy: bool,
     pub repo: String,
     pub repo_id: u64,
+    pub about: String,
     pub version: String,
     pub files: Vec<String>,
     pub error: Option<String>,
@@ -541,7 +542,7 @@ impl Work {
             Order::Forget => self.probe = None,
             Order::Add { file, installer } => {
                 if let Some(p) = self.probe.take() {
-                    let app = catalog::custom(&p.repo, p.repo_id, &p.version, &file, installer);
+                    let app = catalog::custom(&p.repo, p.repo_id, &p.about, &p.version, &file, installer);
                     self.state.add(app);
                     let added: Vec<App> = self.state.apps().into_iter().filter(|a| a.repo_id == p.repo_id).collect();
                     self.check(&added);
@@ -618,7 +619,7 @@ impl Work {
         };
         self.probe = Some(Probe { busy: true, repo: repo.clone(), ..Probe::default() });
         self.publish();
-        let found = self.net.repo_id(&repo).and_then(|(repo_id, repo)| {
+        let found = self.net.repo(&repo).and_then(|(repo_id, repo, about)| {
             let list = self.net.releases(repo_id)?;
             let stable = list.as_array().into_iter().flatten().find(|r| release::is_stable(r));
             let latest = stable.ok_or("No tiene versiones estables publicadas.")?;
@@ -627,7 +628,7 @@ impl Work {
                 return Err("Su última versión no trae un .exe ni un .msi para Windows de 64 bits.".into());
             }
             let version = crate::version::clean(latest["tag_name"].as_str().unwrap_or_default()).to_owned();
-            Ok(Probe { busy: false, repo, repo_id, version, files, error: None })
+            Ok(Probe { busy: false, repo, repo_id, about, version, files, error: None })
         });
         self.probe = Some(found.unwrap_or_else(|e| Probe { repo, error: Some(e), ..Probe::default() }));
     }

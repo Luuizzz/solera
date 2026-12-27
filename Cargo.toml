@@ -1,11 +1,11 @@
 [package]
 name = "solera"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 publish = false
 license = "MIT"
-description = "Gestor de apps de GitHub que deja reposar cada versión antes de instalarla"
+description = "Hub para instalar y actualizar con prudencia apps de GitHub en Windows"
 
 [features]
 # Solo para probar: permite otra dirección de GitHub y otra fecha. El .exe publicado no la lleva.
@@ -13,7 +13,7 @@ pruebas = []
 
 [dependencies]
 directories = "6"
-eframe = { version = "0.38", default-features = false, features = ["glow", "x11"] }
+eframe = { version = "0.38", default-features = false, features = ["clipboard", "glow", "links", "x11"] }
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

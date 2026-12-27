@@ -311,7 +311,7 @@ impl Solera {
             if missing > 0 && primary_button(ui, icon::DOWNLOAD, &format!("Instalar todo ({missing})"), true).clicked() {
                 self.engine.send(Order::InstallAll);
             }
-            if text_button(ui, icon::PLUS, "Añadir").clicked() {
+            if text_button(ui, icon::PLUS, "Añadir de GitHub").clicked() {
                 self.engine.send(Order::Forget);
                 self.adding = Some(Adding::default());
             }
@@ -334,6 +334,18 @@ impl Solera {
             for view in shown {
                 self.app_card(ui, view);
             }
+            card(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.set_min_height(30.0);
+                    label(ui, "¿Usas otra app de GitHub? Pega su enlace y Solera la cuida igual.", theme::regular(13.0), TEXT_2);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if text_button(ui, icon::PLUS, "Pegar enlace").clicked() {
+                            self.engine.send(Order::Forget);
+                            self.adding = Some(Adding::default());
+                        }
+                    });
+                });
+            });
             if !personal.is_empty() {
                 self.personal(ui, &personal);
             }
@@ -406,7 +418,26 @@ impl Solera {
                 });
                 ui.add_space(4.0);
                 let (text, ink) = status(view, self.snap.settings.automatic, general, now);
-                label(ui, text, theme::regular(13.0), ink);
+                let next = view.plan.ready.as_ref().or_else(|| view.plan.waiting.iter().min_by_key(|p| p.since));
+                match next.filter(|_| view.phase == Phase::Idle && !view.found.hands_off) {
+                    Some(next) => {
+                        ui.horizontal(|ui| {
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let link = RichText::new("Novedades").font(theme::medium(12.5)).color(TEXT);
+                                let link = ui.add(egui::Link::new(link));
+                                if link.on_hover_text(format!("Lee en GitHub qué cambia en la {}", next.version)).clicked() {
+                                    ui.ctx().open_url(OpenUrl::new_tab(&next.page));
+                                }
+                                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                                    label(ui, text, theme::regular(13.0), ink);
+                                });
+                            });
+                        });
+                    }
+                    None => {
+                        label(ui, text, theme::regular(13.0), ink);
+                    }
+                }
                 if let Phase::Downloading(part) = view.phase {
                     let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 3.0), Sense::hover());
                     ui.painter().rect_filled(bar, 1.5, white(0.10));
@@ -452,13 +483,10 @@ impl Solera {
                     self.engine.send(Order::Install { id: id(), version: next.version.clone() });
                 }
             }
-            if let Some(next) = view.plan.waiting.first().or(view.plan.ready.as_ref()) {
-                if item(ui, &format!("Omitir la {}", next.version)) {
-                    self.engine.send(Order::Skip { id: id(), version: next.version.clone() });
-                }
-                if item(ui, &format!("Ver qué trae la {}", next.version)) {
-                    ui.ctx().open_url(OpenUrl::new_tab(&next.page));
-                }
+            if let Some(next) = view.plan.waiting.first().or(view.plan.ready.as_ref())
+                && item(ui, &format!("Omitir la {}", next.version))
+            {
+                self.engine.send(Order::Skip { id: id(), version: next.version.clone() });
             }
             if !view.skipped.is_empty() && item(ui, &format!("Dejar de omitir {}", view.skipped.join(", "))) {
                 self.engine.send(Order::Unskip(id()));
