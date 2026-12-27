@@ -211,6 +211,22 @@ pub fn me() -> &'static Path {
     ME.get_or_init(|| std::env::current_exe().unwrap_or_default())
 }
 
+/// Unidad de red con letra, como `Z:`. Puede no estar cuando toca actualizar.
+#[cfg(windows)]
+pub fn is_remote(path: &Path) -> bool {
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    const REMOTE: u32 = 4;
+    let Some(root) = path.ancestors().last() else { return false };
+    let wide: Vec<u16> = root.to_string_lossy().encode_utf16().chain([0]).collect();
+    // SAFETY: `wide` acaba en cero y vive durante la llamada.
+    unsafe { GetDriveTypeW(wide.as_ptr()) == REMOTE }
+}
+
+#[cfg(not(windows))]
+pub fn is_remote(_: &Path) -> bool {
+    false
+}
+
 fn parts(path: &Path) -> Vec<String> {
     let text = path.to_string_lossy().replace('/', "\\").to_lowercase();
     text.trim_start_matches("\\\\?\\").split('\\').filter(|p| !p.is_empty()).map(str::to_owned).collect()

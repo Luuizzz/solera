@@ -53,12 +53,12 @@ impl Own {
         let text = match fs::read_to_string(&self.path) {
             Ok(text) => text,
             Err(e) if e.kind() == io::ErrorKind::NotFound && self.format == Format::Json => "{\n}\n".into(),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err("Ábrela una vez para que cree sus ajustes.".into()),
-            Err(e) => return Err(format!("No pude leer sus ajustes: {e}")),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(t!("Ábrela una vez para que cree sus ajustes.").into()),
+            Err(e) => return Err(tf!("No pude leer sus ajustes: {0}", e)),
         };
         let new = edit(&text, self.format, on).filter(|new| state(new, self.format) == Some(on));
-        let new = new.ok_or("No entiendo su archivo de ajustes, así que no lo toqué.")?;
-        let failed = |e: io::Error| format!("No pude cambiar sus ajustes: {e}");
+        let new = new.ok_or(t!("No entiendo su archivo de ajustes, así que no lo toqué."))?;
+        let failed = |e: io::Error| tf!("No pude cambiar sus ajustes: {0}", e);
         if let Some(dir) = self.path.parent() {
             fs::create_dir_all(dir).map_err(failed)?;
         }

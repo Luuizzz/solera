@@ -20,9 +20,9 @@ pub fn titlebar(ui: &Ui) {
         ui.ctx().send_viewport_cmd(ViewportCommand::StartDrag);
     }
     let buttons = [
-        (icon::CLOSE, "Cerrar", ViewportCommand::Close),
-        (icon::MAXIMIZE, "Maximizar", ViewportCommand::Maximized(!maximized)),
-        (icon::MINIMIZE, "Minimizar", ViewportCommand::Minimized(true)),
+        (icon::CLOSE, t!("Cerrar"), ViewportCommand::Close),
+        (icon::MAXIMIZE, t!("Maximizar"), ViewportCommand::Maximized(!maximized)),
+        (icon::MINIMIZE, t!("Minimizar"), ViewportCommand::Minimized(true)),
     ];
     for (n, (glyph, label, command)) in buttons.into_iter().enumerate() {
         let right = area.right() - 8.0 - n as f32 * 36.0;

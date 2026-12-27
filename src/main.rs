@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[macro_use]
+mod i18n;
 mod app;
 mod catalog;
 mod detect;
@@ -29,18 +31,37 @@ fn main() -> eframe::Result {
     let me = system::me();
     let dirs = directories::ProjectDirs::from("", "", "Solera");
     let dir = dirs.map_or_else(|| "Solera".into(), |d| d.data_local_dir().to_owned());
+    i18n::set(i18n::Language::Auto);
     match tray::instance() {
         tray::Instance::First => {}
         tray::Instance::Shown => return Ok(()),
         tray::Instance::Stuck => {
-            let text = "Solera ya está abierta, pero no responde. Ciérrala desde el Administrador de tareas y vuelve a abrirla.";
+            let text =
+                t!("Solera ya está abierta, pero no responde. Ciérrala desde el Administrador de tareas y vuelve a abrirla.");
             rfd::MessageDialog::new().set_title("Solera").set_description(text).show();
             return Ok(());
         }
     }
     startup::repair();
     let hidden = cfg!(windows) && std::env::args().any(|a| a == startup::HIDDEN);
-    let state = state::State::load(&dir);
+    // El antivirus o una copia que aún se cierra pueden tener el archivo ocupado un momento.
+    let mut state = state::State::load(&dir);
+    for _ in 0..10 {
+        if state.is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        state = state::State::load(&dir);
+    }
+    let state = match state {
+        Ok(state) => state,
+        Err(e) => {
+            let text = tf!("No pude leer los datos de Solera: {0}", e);
+            rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("Solera").set_description(text).show();
+            return Ok(());
+        }
+    };
+    i18n::set(state.settings.language);
     let viewport = ViewportBuilder::default()
         .with_title("Solera")
         .with_app_id("solera")
@@ -53,7 +74,7 @@ fn main() -> eframe::Result {
         eframe::run_native("Solera", options, Box::new(move |cc| Ok(Box::new(app::Solera::new(cc, hidden, dir, state)))));
     // En Windows no hay consola: sin este aviso la app se cerraría sin explicación.
     if let Err(e) = &result {
-        let text = format!("No pude iniciar la interfaz gráfica.\n\n{e}");
+        let text = tf!("No pude iniciar la interfaz gráfica.\n\n{0}", e);
         rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("Solera").set_description(text).show();
     }
     // Aquí ya no queda icono ni motor. La copia nueva espera a que este proceso termine.
@@ -61,7 +82,7 @@ fn main() -> eframe::Result {
     if reopen > 0 {
         let hidden = (reopen == 2).then_some(startup::HIDDEN);
         if let Err(e) = std::process::Command::new(me).args(hidden).spawn() {
-            let text = format!("Solera se actualizó, pero no pude volver a abrirla: {e}");
+            let text = tf!("Solera se actualizó, pero no pude volver a abrirla: {0}", e);
             rfd::MessageDialog::new().set_title("Solera").set_description(text).show();
         }
     }

@@ -1,6 +1,6 @@
 [package]
 name = "solera"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 rust-version = "1.95"
 publish = false
@@ -25,6 +25,7 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 raw-window-handle = "0.6"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
+    "Win32_Globalization",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Security",

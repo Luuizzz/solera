@@ -22,7 +22,15 @@ Solera puede desactivar la actualización automática de rustyfiles, Aeri y Zed.
 
 rustyfiles, Aeri (antes ytm-rs), Zed y Stream Tube. Rays Tuner va en «Personales», que no entra en «Instalar todo» ni en la lista que se comparte.
 
-La lista se guarda y se abre desde Ajustes, para llevarla a otra PC o pasársela a alguien.
+La lista se exporta y se importa desde Ajustes, para llevarla a otra PC o pasársela a alguien.
+
+## Ajustes
+
+- **Actualizaciones:** días para avisar y para instalar, o que Solera nunca instale sin preguntar.
+- **General:** idioma, tamaño de la interfaz, qué avisos de Windows salen, inicio con Windows y bandeja del sistema.
+- **Carpetas:** dónde se ponen las apps portables nuevas. Los instaladores usan su propia carpeta, y lo que ya tienes no se mueve.
+
+Está en español, inglés, portugués y francés. Al abrirla por primera vez usa el idioma de Windows. Cada traducción es un archivo de `assets/lang`, con el texto en español como clave, y las pruebas avisan si falta alguno.
 
 ## Se actualiza a sí misma
 

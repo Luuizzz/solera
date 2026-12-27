@@ -27,8 +27,8 @@ fn command(program: &Path, args: &[OsString]) -> Command {
 
 fn run(program: &Path, args: &[OsString]) -> Result<ExitStatus, String> {
     command(program, args).status().map_err(|e| match e.raw_os_error() {
-        Some(740) => "El instalador pide permiso de administrador. Descárgalo desde la página de la versión.".into(),
-        _ => format!("No pude abrir el instalador: {e}"),
+        Some(740) => t!("El instalador pide permiso de administrador. Descárgalo desde la página de la versión.").into(),
+        _ => tf!("No pude abrir el instalador: {0}", e),
     })
 }
 
@@ -45,7 +45,7 @@ fn swap(exe: &Path, fill: impl FnOnce(&mut fs::File) -> Result<(), String>) -> R
         exe.with_file_name(name)
     };
     let (new, old) = (beside(".nuevo"), beside(".anterior"));
-    let failed = |e: std::io::Error| format!("No pude escribir en {}: {e}", exe.parent().unwrap_or(exe).display());
+    let failed = |e: std::io::Error| tf!("No pude escribir en {0}: {1}", exe.parent().unwrap_or(exe).display(), e);
     let written = fs::File::create(&new).map_err(failed).and_then(|mut file| {
         fill(&mut file)?;
         file.sync_all().map_err(failed)
@@ -70,16 +70,16 @@ fn swap(exe: &Path, fill: impl FnOnce(&mut fs::File) -> Result<(), String>) -> R
 
 fn swap_with(exe: &Path, file: &Path) -> Result<(), String> {
     swap(exe, |to| {
-        let mut from = fs::File::open(file).map_err(|e| format!("No se encontró la descarga: {e}"))?;
-        std::io::copy(&mut from, to).map(drop).map_err(|e| format!("No pude copiar la versión nueva: {e}"))
+        let mut from = fs::File::open(file).map_err(|e| tf!("No se encontró la descarga: {0}", e))?;
+        std::io::copy(&mut from, to).map(drop).map_err(|e| tf!("No pude copiar la versión nueva: {0}", e))
     })
 }
 
 /// Saca del zip solo el ejecutable, como hace la propia app. Los datos de la portable no se tocan.
 fn swap_from_zip(exe: &Path, file: &Path, name: &str) -> Result<(), String> {
-    let odd = "El zip no trae lo que esperaba.";
+    let odd = t!("El zip no trae lo que esperaba.");
     swap(exe, |to| {
-        let from = fs::File::open(file).map_err(|e| format!("No se encontró la descarga: {e}"))?;
+        let from = fs::File::open(file).map_err(|e| tf!("No se encontró la descarga: {0}", e))?;
         let mut zip = zip::ZipArchive::new(from).map_err(|_| odd)?;
         let mut entry = zip.by_name(name).map_err(|_| odd)?;
         let size = entry.size();
@@ -93,17 +93,63 @@ fn swap_from_zip(exe: &Path, file: &Path, name: &str) -> Result<(), String> {
             if got > MAX_EXE {
                 return Err(odd.into());
             }
-            to.write_all(&buffer[..n]).map_err(|e| format!("No pude copiar la versión nueva: {e}"))?;
+            to.write_all(&buffer[..n]).map_err(|e| tf!("No pude copiar la versión nueva: {0}", e))?;
         }
         if got == size && got > 0 { Ok(()) } else { Err(odd.into()) }
     })
 }
 
-/// Dónde se deja una app de un solo archivo que aún no está en el equipo.
-pub fn home(app: &App) -> Option<PathBuf> {
-    let base = directories::BaseDirs::new()?.data_local_dir().to_owned();
-    let folder: String = app.name.chars().filter(|c| c.is_alphanumeric() || " -_.".contains(*c)).collect();
-    Some(base.join("Programs").join(folder).join(&app.exe))
+/// Carpeta de las apps de un solo archivo, si no se eligió otra.
+pub fn programs() -> Option<PathBuf> {
+    Some(directories::BaseDirs::new()?.data_local_dir().join("Programs"))
+}
+
+/// Dónde se deja una app de un solo archivo que aún no está en el equipo. Nunca pisa un programa ajeno.
+fn home(app: &App, base: Option<&Path>) -> Result<PathBuf, String> {
+    let base = base.map(Path::to_owned).or_else(programs).ok_or(t!("No encontré dónde guardarla."))?;
+    let clean = |text: &str| text.chars().filter(|c| c.is_alphanumeric() || " -_.".contains(*c)).collect::<String>();
+    let owner = app.repo.split('/').next().unwrap_or_default();
+    let places = [clean(&app.name), format!("{} ({})", clean(&app.name), clean(owner))].map(|f| base.join(f).join(&app.exe));
+    let free = places.iter().find(|p| !p.exists()).cloned();
+    free.ok_or_else(|| tf!("Ya hay un programa en {0}. Elígelo como copia portable o muévelo.", places[1].display()))
+}
+
+/// Comprueba que una carpeta elegida sirve para colocar apps.
+pub fn check_folder(dir: &Path) -> Result<(), String> {
+    let text = dir.to_string_lossy();
+    if !dir.is_absolute() || text.starts_with(r"\\") || crate::system::is_remote(dir) {
+        return Err(t!("Elige una carpeta de este equipo, no una de red.").into());
+    }
+    if dir.parent().is_none() {
+        return Err(t!("Elige una carpeta, no la unidad entera.").into());
+    }
+    let system = ["ProgramFiles", "ProgramFiles(x86)", "SystemRoot"].into_iter().filter_map(std::env::var_os);
+    if system.map(PathBuf::from).any(|s| crate::system::inside(dir, &s)) {
+        return Err(t!("Esa carpeta es de Windows y pide administrador. Elige otra.").into());
+    }
+    let probe = dir.join(".solera-prueba");
+    fs::write(&probe, "")
+        .and_then(|()| fs::remove_file(&probe))
+        .map_err(|e| tf!("No pude escribir en {0}: {1}", dir.display(), e))
+}
+
+pub fn open_folder(dir: &Path) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| tf!("No pude crear su carpeta: {0}", e))?;
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt;
+        let mut command = Command::new("explorer.exe");
+        // Entre comillas siempre: el Explorador corta las rutas en las comas.
+        command.raw_arg(format!("\"{}\"", dir.display()));
+        command
+    };
+    #[cfg(not(windows))]
+    let mut command = {
+        let mut command = Command::new("xdg-open");
+        command.arg(dir);
+        command
+    };
+    command.spawn().map(drop).map_err(|e| tf!("No pude abrirla: {0}", e))
 }
 
 /// Tipo real del archivo. Un instalador añadido por el usuario se reconoce al descargarlo.
@@ -117,14 +163,14 @@ pub fn kind(app: &App, file: &Path) -> Kind {
 }
 
 /// Devuelve el ejecutable cuando se colocó un archivo suelto, para recordarlo.
-pub fn apply(app: &App, copy: Option<&Copy>, file: &Path) -> Result<Option<PathBuf>, String> {
+pub fn apply(app: &App, copy: Option<&Copy>, file: &Path, base: Option<&Path>) -> Result<Option<PathBuf>, String> {
     let portable = copy.filter(|c| c.form == Form::Portable);
     let kind = kind(app, file);
     let status = match (kind, portable) {
         (Kind::Portable, _) => {
-            let exe = copy.map(|c| c.exe.clone()).or_else(|| home(app)).ok_or("No encontré dónde guardarla.")?;
+            let exe = portable.map_or_else(|| home(app, base), |c| Ok(c.exe.clone()))?;
             if let Some(dir) = exe.parent() {
-                fs::create_dir_all(dir).map_err(|e| format!("No pude crear su carpeta: {e}"))?;
+                fs::create_dir_all(dir).map_err(|e| tf!("No pude crear su carpeta: {0}", e))?;
             }
             swap_with(&exe, file)?;
             return Ok(Some(exe));
@@ -142,17 +188,17 @@ pub fn apply(app: &App, copy: Option<&Copy>, file: &Path) -> Result<Option<PathB
             swap_from_zip(&copy.exe, file, &app.exe)?;
             return Ok(None);
         }
-        (_, Some(_)) => return Err("Esta copia es portable y ese archivo es un instalador. No la toco.".into()),
+        (_, Some(_)) => return Err(t!("Esta copia es portable y ese archivo es un instalador. No la toco.").into()),
         // Igual que su propio actualizador: prepara los archivos aparte y su ayudante los cambia de una vez.
         (Kind::Inno, None) if app.id == "zed" && copy.is_some_and(|c| c.root.join(ZED_HELPER).is_file()) => {
             let root = copy.map(|c| c.root.clone()).unwrap_or_default();
             let staged = run(file, &args(&["/VERYSILENT", "/update=true", "/MERGETASKS=!desktopicon"]))?;
             if !staged.success() {
-                return Err(format!("El instalador terminó con el código {}.", staged.code().unwrap_or(-1)));
+                return Err(tf!("El instalador terminó con el código {0}.", staged.code().unwrap_or(-1)));
             }
             let done = run(&root.join(ZED_HELPER), &args(&["--launch", "false"]))?;
             if root.join("install").join("Zed.exe").exists() {
-                return Err("Zed no pudo cambiar sus archivos. Sigue la versión anterior.".into());
+                return Err(t!("Zed no pudo cambiar sus archivos. Sigue la versión anterior.").into());
             }
             done
         }
@@ -178,7 +224,7 @@ pub fn apply(app: &App, copy: Option<&Copy>, file: &Path) -> Result<Option<PathB
     if status.success() || (kind == Kind::Msi && status.code() == Some(3010)) {
         Ok(None)
     } else {
-        Err(format!("El instalador terminó con el código {}.", status.code().unwrap_or(-1)))
+        Err(tf!("El instalador terminó con el código {0}.", status.code().unwrap_or(-1)))
     }
 }
 
@@ -187,7 +233,7 @@ pub fn open(exe: &Path) -> Result<(), String> {
     if let Some(dir) = exe.parent() {
         command.current_dir(dir);
     }
-    command.spawn().map(drop).map_err(|e| format!("No pude abrirla: {e}"))
+    command.spawn().map(drop).map_err(|e| tf!("No pude abrirla: {0}", e))
 }
 
 #[cfg(test)]
@@ -230,12 +276,12 @@ mod tests {
         zip.finish().unwrap();
         let app = catalog::builtin().into_iter().find(|a| a.id == "aeri").unwrap();
         let copy = Copy { version: "0.4.0".into(), form: Form::Portable, root: dir.clone(), exe: exe.clone(), machine: false };
-        apply(&app, Some(&copy), &file).unwrap();
+        apply(&app, Some(&copy), &file, None).unwrap();
         assert_eq!(fs::read_to_string(&exe).unwrap(), "nueva");
         assert_eq!(fs::read_to_string(dir.join("portable.txt")).unwrap(), "mío");
         let setup = dir.join("aeri-setup-0.5.0.exe");
         fs::write(&setup, "x").unwrap();
-        assert!(apply(&app, Some(&copy), &setup).unwrap_err().contains("portable"));
+        assert!(apply(&app, Some(&copy), &setup, None).unwrap_err().contains("portable"));
         fs::remove_dir_all(dir).unwrap();
     }
 }
