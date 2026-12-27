@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use crate::catalog::{App, Kind};
 use crate::release::Form;
+use crate::state::{Memory, Placed};
 use crate::system::{self, Entry, Process};
 use crate::version;
 
@@ -33,7 +34,9 @@ fn squash(text: &str) -> String {
 
 fn registered(app: &App, entries: &[Entry]) -> Option<Copy> {
     let same = |e: &&Entry| {
-        if app.key.is_empty() { app.custom && squash(&e.name) == squash(&app.name) } else { e.key.eq_ignore_ascii_case(&app.key) }
+        // Un archivo suelto no se registra en Windows: quien lleve ese nombre es otro programa.
+        let named = app.custom && app.kind != Kind::Portable;
+        if app.key.is_empty() { named && squash(&e.name) == squash(&app.name) } else { e.key.eq_ignore_ascii_case(&app.key) }
     };
     let e = entries.iter().find(same)?;
     let exe = if e.exe.extension().is_some_and(|x| x.eq_ignore_ascii_case("exe")) { e.exe.clone() } else { e.dir.join(&app.exe) };
@@ -49,12 +52,12 @@ fn velopack_version(root: &Path) -> Option<String> {
 }
 
 /// Reconoce una copia portable por las marcas que deja cada app.
-pub fn portable(app: &App, exe: &Path) -> Result<Copy, String> {
+pub fn portable(app: &App, exe: &Path, placed: Option<&Placed>) -> Result<Copy, String> {
     if !exe.is_file() {
-        return Err(format!("La copia portable ya no está en {}.", exe.display()));
+        return Err(tf!("La copia portable ya no está en {0}.", exe.display()));
     }
-    let dir = exe.parent().ok_or("No entiendo esa ruta.")?.to_owned();
-    let unknown = || format!("No reconozco la copia de {}. No la toco para no romperla.", dir.display());
+    let dir = exe.parent().ok_or(t!("No entiendo esa ruta."))?.to_owned();
+    let unknown = || tf!("No reconozco la copia de {0}. No la toco para no romperla.", dir.display());
     if app.portable.is_empty() {
         return Err(unknown());
     }
@@ -68,7 +71,10 @@ pub fn portable(app: &App, exe: &Path) -> Result<Copy, String> {
         (_, "aeri") if dir.join("portable.txt").is_file() => (dir.clone(), system::file_version(exe)),
         _ => return Err(unknown()),
     };
-    let version = version.filter(|v| version::is_version(v)).ok_or("No pude leer la versión de la copia portable.")?;
+    // Muchos programas declaran una versión fija o ninguna: manda la que puso Solera.
+    let known = placed.filter(|p| app.kind == Kind::Portable && p.matches(exe)).map(|p| p.version.clone());
+    let version =
+        known.or(version).filter(|v| version::is_version(v)).ok_or(t!("No pude leer la versión de la copia portable."))?;
     Ok(Copy { version, form: Form::Portable, root, exe: exe.to_owned(), machine: false })
 }
 
@@ -80,15 +86,16 @@ pub fn this(version: String) -> Found {
 }
 
 /// `located` es la portable que se señaló a mano o que se vio abierta alguna vez.
-pub fn find(app: &App, entries: &[Entry], processes: &[Process], located: Option<&Path>) -> (Found, Option<PathBuf>) {
+pub fn find(app: &App, entries: &[Entry], processes: &[Process], memory: Option<&Memory>) -> (Found, Option<PathBuf>) {
+    let (located, placed) = memory.map_or((None, None), |m| (m.located.as_deref(), m.placed.as_ref()));
     let registered = registered(app, entries);
     if let Some(path) = located {
-        let mut found = match portable(app, path) {
+        let mut found = match portable(app, path, placed) {
             Ok(copy) => Found { copy: Some(copy), ..Found::default() },
             Err(note) => Found { copy: None, note: Some(note), hands_off: true },
         };
         if let Some(other) = registered.filter(|_| found.copy.is_some()) {
-            found.note = Some(format!("También está instalada, en la {}. Aquí gestiono la portable.", other.version));
+            found.note = Some(tf!("También está instalada, en la {0}. Aquí gestiono la portable.", other.version));
         }
         return (found, None);
     }
@@ -102,10 +109,10 @@ pub fn find(app: &App, entries: &[Entry], processes: &[Process], located: Option
         known.filter(|p| p.is_file())
     });
     if let Some(copy) = registered {
-        let note = running.map(|p| format!("Hay otra copia abierta en {}. Aquí gestiono la instalada.", p.display()));
+        let note = running.map(|p| tf!("Hay otra copia abierta en {0}. Aquí gestiono la instalada.", p.display()));
         return (Found { copy: Some(copy), note, hands_off: false }, None);
     }
-    match running.map(|path| (portable(app, &path), path)) {
+    match running.map(|path| (portable(app, &path, placed), path)) {
         Some((Ok(copy), path)) => (Found { copy: Some(copy), ..Found::default() }, Some(path)),
         Some((Err(note), _)) => (Found { copy: None, note: Some(note), hands_off: true }, None),
         None => (Found::default(), None),
@@ -136,9 +143,9 @@ mod tests {
         fs::write(&exe, "").unwrap();
         fs::write(dir.join("Update.exe"), "").unwrap();
         fs::write(dir.join("current").join("sq.version"), "<package><version>1.3.2</version></package>").unwrap();
-        assert!(portable(&app("rustyfiles"), &exe).is_err(), "sin la marca no es portable");
+        assert!(portable(&app("rustyfiles"), &exe, None).is_err(), "sin la marca no es portable");
         fs::write(dir.join(".portable"), "").unwrap();
-        let copy = portable(&app("rustyfiles"), &exe).unwrap();
+        let copy = portable(&app("rustyfiles"), &exe, None).unwrap();
         assert_eq!((copy.version.as_str(), copy.form, copy.root), ("1.3.2", Form::Portable, dir.clone()));
         fs::remove_dir_all(dir).unwrap();
     }
@@ -159,8 +166,23 @@ mod tests {
     }
 
     #[test]
+    fn a_program_without_its_version_is_known_by_who_placed_it() {
+        let dir = folder("placed");
+        let exe = dir.join("tool.exe");
+        fs::write(&exe, "uno").unwrap();
+        let app = catalog::custom("x/tool", 7, "", "1.2.0", "tool.exe", false);
+        let placed = Placed::new("1.2.0", &exe).unwrap();
+        assert!(portable(&app, &exe, None).is_err());
+        assert_eq!(portable(&app, &exe, Some(&placed)).unwrap().version, "1.2.0");
+        fs::write(&exe, "otro").unwrap();
+        assert!(portable(&app, &exe, Some(&placed)).is_err(), "si alguien lo cambia ya no se sabe");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_lost_portable_is_not_replaced_by_an_install() {
-        let (found, _) = find(&app("aeri"), &[], &[], Some(Path::new("/no/existe/ytm-rs.exe")));
+        let memory = Memory { located: Some("/no/existe/ytm-rs.exe".into()), ..Memory::default() };
+        let (found, _) = find(&app("aeri"), &[], &[], Some(&memory));
         assert!(found.hands_off && found.note.unwrap().contains("ya no está"));
     }
 }

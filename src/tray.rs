@@ -159,10 +159,10 @@ mod imp {
         // SAFETY: el menú se crea y se destruye aquí. Los textos viven durante la llamada.
         let chosen = unsafe {
             let menu = CreatePopupMenu();
-            AppendMenuW(menu, MF_STRING, OPEN, wide("Abrir Solera").as_ptr());
-            AppendMenuW(menu, MF_STRING, CHECK, wide("Buscar versiones ahora").as_ptr());
+            AppendMenuW(menu, MF_STRING, OPEN, wide(t!("Abrir Solera")).as_ptr());
+            AppendMenuW(menu, MF_STRING, CHECK, wide(t!("Buscar versiones ahora")).as_ptr());
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
-            AppendMenuW(menu, MF_STRING, QUIT, wide("Salir").as_ptr());
+            AppendMenuW(menu, MF_STRING, QUIT, wide(t!("Salir")).as_ptr());
             SetMenuDefaultItem(menu, OPEN as u32, 0);
             let mut at = POINT { x: 0, y: 0 };
             GetCursorPos(&mut at);

@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -14,11 +15,13 @@ use crate::net::{self, Net};
 use crate::own::{self, Own};
 use crate::release::{self, DAY, Form, Release};
 use crate::rules::{self, Mode, Plan};
-use crate::state::{Event, Failure, Mark, Settings, State};
+use crate::state::{Event, Failure, Mark, Placed, Settings, State};
 use crate::system::{self, Entry, Process};
 
 const TICK: Duration = Duration::from_secs(15);
 const CHECK_EVERY: i64 = 6 * 3600;
+/// Tras un fallo se espera el doble cada vez, para no gastar las consultas que GitHub da a cada equipo.
+const RETRY: Duration = Duration::from_secs(60);
 /// Antes de instalar se vuelve a mirar si la versión sigue publicada.
 const FRESH: i64 = 15 * 60;
 
@@ -43,6 +46,8 @@ pub struct View {
     pub running: bool,
     /// La app se actualiza por su cuenta y se saltaría la espera.
     pub updates_itself: Option<bool>,
+    /// Se instalará sin que lo pidas al cumplir los días.
+    pub alone: bool,
     pub failure: Option<String>,
     pub warning: Option<String>,
     pub checked: i64,
@@ -79,7 +84,16 @@ pub struct Snapshot {
     pub offline: Option<String>,
     /// Mensajes para la ventana y para la bandeja.
     pub says: Vec<(String, Mark)>,
-    pub notes: Vec<(String, String)>,
+    pub notes: Vec<Note>,
+}
+
+/// Aviso de Windows.
+#[derive(Debug, Clone)]
+pub struct Note {
+    pub title: String,
+    pub text: String,
+    /// Una versión nueva o un fallo, no algo que salió bien.
+    pub important: bool,
 }
 
 pub enum Order {
@@ -91,7 +105,7 @@ pub enum Order {
     Mode(String, Mode),
     Locate(String, Option<PathBuf>),
     OwnUpdater { id: String, on: bool },
-    Settings(Settings),
+    Settings,
     Probe(String),
     Forget,
     Add { file: String, installer: bool },
@@ -110,6 +124,7 @@ pub fn now() -> i64 {
 pub struct Engine {
     orders: Sender<Order>,
     shared: Arc<Mutex<Snapshot>>,
+    leaving: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -119,13 +134,15 @@ fn lock(shared: &Mutex<Snapshot>) -> MutexGuard<'_, Snapshot> {
 
 impl Engine {
     pub fn spawn(dir: PathBuf, state: State, wake: impl Fn() + Send + 'static) -> Self {
-        let shared = Arc::new(Mutex::new(Snapshot { settings: state.settings, now: now(), ..Snapshot::default() }));
+        let shared = Arc::new(Mutex::new(Snapshot { settings: state.settings.clone(), now: now(), ..Snapshot::default() }));
         let (orders, inbox) = channel();
         let theirs = shared.clone();
+        let leaving = Arc::new(AtomicBool::new(false));
+        let leave = leaving.clone();
         let thread = thread::Builder::new().name("solera-motor".into()).spawn(move || {
-            Work { dir, state, shared: theirs, wake: Box::new(wake), net: Net::new(), ..Work::empty() }.run(&inbox);
+            Work { dir, state, shared: theirs, leaving: leave, wake: Box::new(wake), ..Work::empty() }.run(&inbox);
         });
-        Self { orders, shared, thread: thread.ok() }
+        Self { orders, shared, leaving, thread: thread.ok() }
     }
 
     pub fn send(&self, order: Order) {
@@ -139,12 +156,27 @@ impl Engine {
         copy
     }
 
-    /// Espera a que termine lo que esté instalando, para no dejar una app a medias.
+    /// Valen desde ya, aunque el motor esté ocupado con una descarga.
+    pub fn set(&self, settings: &Settings) {
+        lock(&self.shared).settings.clone_from(settings);
+        self.send(Order::Settings);
+    }
+
+    /// Corta la descarga en curso, pero espera a que termine lo que se esté instalando.
     pub fn stop(&mut self) {
+        self.leaving.store(true, Ordering::Relaxed);
         self.send(Order::Stop);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        let Some(thread) = self.thread.take() else { return };
+        let start = Instant::now();
+        // Una conexión colgada no retiene la salida, pero una instalación a medias sí.
+        while !thread.is_finished() {
+            let installing = lock(&self.shared).views.iter().any(|v| v.phase == Phase::Installing);
+            if !installing && start.elapsed() > Duration::from_secs(5) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
         }
+        let _ = thread.join();
     }
 }
 
@@ -152,7 +184,10 @@ struct Work {
     dir: PathBuf,
     state: State,
     shared: Arc<Mutex<Snapshot>>,
+    leaving: Arc<AtomicBool>,
     wake: Box<dyn Fn()>,
+    /// Consultas fallidas seguidas de cada app y cuándo volver a probar.
+    retries: BTreeMap<String, (u32, Instant)>,
     net: Net,
     phases: BTreeMap<String, Phase>,
     warnings: BTreeMap<String, String>,
@@ -172,16 +207,15 @@ fn vet(app: &App, releases: &mut [Release], digests: &mut BTreeMap<String, Strin
             let Some(sha) = asset.sha256 else { continue };
             let known = digests.entry(format!("{}/{}", release.version, asset.name)).or_insert_with(|| sha.clone());
             if *known != sha {
-                release.blocked =
-                    Some(format!("El archivo de la {} cambió después de publicarse. No la instalo.", release.version));
+                release.blocked = Some(tf!("El archivo de la {0} cambió después de publicarse. No la instalo.", release.version));
             }
         }
         let owner = app.repo.split('/').next().unwrap_or_default();
         let theirs = release.page.strip_prefix("https://github.com/").and_then(|p| p.split('/').next());
         let known = |t: &str| t.eq_ignore_ascii_case(owner) || app.heirs.iter().any(|h| h.eq_ignore_ascii_case(t));
         if !theirs.is_some_and(known) {
-            let who = theirs.unwrap_or("otra cuenta");
-            release.blocked = Some(format!("El repositorio ahora es de {who}, no de {owner}. No instalo nada suyo."));
+            let who = theirs.unwrap_or(t!("otra cuenta"));
+            release.blocked = Some(tf!("El repositorio ahora es de {0}, no de {1}. No instalo nada suyo.", who, owner));
         }
     }
 }
@@ -192,7 +226,9 @@ impl Work {
             dir: PathBuf::new(),
             state: State::default(),
             shared: Arc::default(),
+            leaving: Arc::default(),
             wake: Box::new(|| {}),
+            retries: BTreeMap::new(),
             net: Net::new(),
             phases: BTreeMap::new(),
             warnings: BTreeMap::new(),
@@ -229,12 +265,15 @@ impl Work {
             }
             next = Instant::now() + TICK;
             self.look();
-            let due: Vec<App> = self.state.apps().into_iter().filter(|a| now() - self.checked(&a.id) >= CHECK_EVERY).collect();
+            let due: Vec<App> = self.state.apps().into_iter().filter(|a| self.is_due(&a.id)).collect();
             if !due.is_empty() {
                 self.check(&due);
             }
             self.notify();
-            self.automatic();
+            if self.automatic() {
+                // Lo que se cambió durante la descarga se atiende antes de seguir con la siguiente.
+                next = Instant::now();
+            }
             self.publish();
         }
         self.save();
@@ -244,6 +283,11 @@ impl Work {
         self.dir.join("descargas")
     }
 
+    fn is_due(&self, id: &str) -> bool {
+        let rested = self.retries.get(id).is_none_or(|(_, at)| Instant::now() >= *at);
+        rested && now() - self.checked(id) >= CHECK_EVERY
+    }
+
     fn checked(&self, id: &str) -> i64 {
         // Un reloj que retrocede no debe dejar de consultar.
         self.state.memory.get(id).map_or(0, |m| if m.checked > now() { 0 } else { m.checked })
@@ -251,7 +295,7 @@ impl Work {
 
     fn save(&mut self) {
         if let Err(e) = self.state.save(&self.dir) {
-            self.say(format!("No pude guardar los datos de Solera: {e}"), Mark::Bad);
+            self.say(tf!("No pude guardar los datos de Solera: {0}", e), Mark::Bad);
         }
     }
 
@@ -280,8 +324,7 @@ impl Work {
             let version = self.renewed.as_ref().map_or(env!("CARGO_PKG_VERSION"), |r| &r.version).to_owned();
             return (detect::this(version), None);
         }
-        let located = self.state.memory.get(&app.id).and_then(|m| m.located.as_deref());
-        detect::find(app, &self.entries, self.processes.as_deref().unwrap_or_default(), located)
+        detect::find(app, &self.entries, self.processes.as_deref().unwrap_or_default(), self.state.memory.get(&app.id))
     }
 
     /// Sin lista de procesos no se puede saber, así que cuenta como abierta.
@@ -308,6 +351,13 @@ impl Work {
         rules::plan(app, installed, &memory.releases, &memory.skipped, memory.mode.days(self.state.settings.days), now())
     }
 
+    /// Lo que necesita al usuario no se promete ni se hace solo.
+    fn is_alone(&self, app: &App, found: &Found) -> bool {
+        let mode = self.state.memory.get(&app.id).map_or(Mode::General, |m| m.mode);
+        let reachable = found.copy.as_ref().is_some_and(|c| !c.machine);
+        self.state.settings.automatic && mode != Mode::Notify && app.kind != Kind::Visible && reachable
+    }
+
     fn own(&self, app: &App, found: &Found) -> Option<Own> {
         let copy = found.copy.as_ref()?;
         own::of(&app.id, (copy.form == Form::Portable).then_some(copy.root.as_path()))
@@ -317,6 +367,7 @@ impl Work {
         let views = self.state.apps().into_iter().map(|app| {
             let found = self.find(&app).0;
             let memory = self.state.memory.get(&app.id).cloned().unwrap_or_default();
+            let installed = found.copy.as_ref().map(|c| c.version.as_str());
             View {
                 plan: self.plan(&app, &found),
                 mode: memory.mode,
@@ -324,7 +375,9 @@ impl Work {
                 phase: self.phases.get(&app.id).copied().unwrap_or_default(),
                 running: self.is_running(&app, &found),
                 updates_itself: self.own(&app, &found).and_then(|o| o.is_on()),
-                failure: memory.failure.map(|f| f.text),
+                alone: self.is_alone(&app, &found),
+                // Si ya se puso esa versión por otro camino, el fallo no cuenta.
+                failure: memory.failure.filter(|f| installed.is_none_or(|v| app.is_newer(&f.version, v))).map(|f| f.text),
                 warning: self.warnings.get(&app.id).cloned(),
                 checked: memory.checked,
                 found,
@@ -334,7 +387,6 @@ impl Work {
         let views = views.collect();
         let mut shared = lock(&self.shared);
         shared.views = views;
-        shared.settings = self.state.settings;
         shared.history.clone_from(&self.state.history);
         shared.probe.clone_from(&self.probe);
         shared.offline.clone_from(&self.offline);
@@ -356,25 +408,35 @@ impl Work {
     fn check(&mut self, apps: &[App]) {
         self.offline = None;
         for app in apps {
+            if self.leaving.load(Ordering::Relaxed) {
+                break;
+            }
             self.phase(&app.id, Phase::Checking);
             let list = self.net.releases(app.repo_id);
-            let releases = list
-                .and_then(|l| release::read(app, &l).ok_or_else(|| "GitHub devolvió una respuesta que no se pudo leer.".into()));
+            let releases = list.and_then(|l| {
+                release::read(app, &l).ok_or_else(|| t!("GitHub devolvió una respuesta que no se pudo leer.").into())
+            });
             self.phase(&app.id, Phase::Idle);
             match releases {
                 Ok(mut releases) => {
+                    self.retries.remove(&app.id);
                     let memory = self.state.memory.entry(app.id.clone()).or_default();
                     vet(app, &mut releases, &mut memory.digests);
                     let (blocked, form) = (releases.iter().find_map(|r| r.blocked.clone()), Form::Installed);
                     let bare = releases.first().is_some_and(|r| r.blocked.is_none() && rules::file(r, form).is_none());
-                    let bare = bare.then(|| "La última versión no trae un archivo que pueda verificar.".to_owned());
+                    let bare = bare.then(|| t!("La última versión no trae un archivo que pueda verificar.").to_owned());
                     (memory.releases, memory.checked) = (releases, now());
                     match blocked.or(bare) {
                         Some(text) => self.warnings.insert(app.id.clone(), text),
                         None => self.warnings.remove(&app.id),
                     };
                 }
-                Err(e) => self.offline = Some(e),
+                Err(e) => {
+                    let (fails, _) = self.retries.get(&app.id).copied().unwrap_or((0, Instant::now()));
+                    let wait = (RETRY * 2_u32.pow(fails.min(9))).min(Duration::from_secs(CHECK_EVERY as u64));
+                    self.retries.insert(app.id.clone(), (fails + 1, Instant::now() + wait));
+                    self.offline = Some(e);
+                }
             }
         }
         self.save();
@@ -389,9 +451,9 @@ impl Work {
                 continue;
             }
             let plan = self.plan(&app, &found);
+            let alone = self.is_alone(&app, &found);
             let memory = self.state.memory.entry(app.id.clone()).or_default();
             let days = memory.mode.days(self.state.settings.days);
-            let alone = self.state.settings.automatic && memory.mode != Mode::Notify;
             let ready = plan.ready.filter(|_| !alone);
             let Some(next) = plan.notice.or(ready) else { continue };
             if memory.notified.as_ref() == Some(&next.version) {
@@ -399,31 +461,45 @@ impl Work {
             }
             memory.notified = Some(next.version.clone());
             let left = i64::from(days.install) * DAY - (now() - next.since);
-            let when = if alone { format!("se instala {}", ahead(left)) } else { "puedes instalarla cuando quieras".into() };
+            let when = if alone { tf!("se instala {0}", ahead(left)) } else { t!("puedes instalarla cuando quieras").into() };
             lines.push(format!("{} {}: {when}", app.name, next.version));
         }
         if !lines.is_empty() {
-            let title = if lines.len() == 1 { "Hay una versión nueva" } else { "Hay versiones nuevas" };
-            lock(&self.shared).notes.push((title.into(), lines.join("\n")));
+            let title = if lines.len() == 1 { t!("Hay una versión nueva") } else { t!("Hay versiones nuevas") };
+            lock(&self.shared).notes.push(Note { title: title.into(), text: lines.join("\n"), important: true });
             self.save();
         }
     }
 
-    fn automatic(&mut self) {
-        if !self.state.settings.automatic {
-            return;
-        }
+    /// Instala como mucho una app y dice si lo intentó.
+    fn automatic(&mut self) -> bool {
+        self.state.settings = lock(&self.shared).settings.clone();
         for app in self.state.apps() {
+            // Si la última consulta falló, no hay red: no es un fallo de la app.
+            if self.retries.contains_key(&app.id) {
+                continue;
+            }
             let found = self.find(&app).0;
             let Some(ready) = self.plan(&app, &found).ready else { continue };
             let memory = self.state.memory.get(&app.id).cloned().unwrap_or_default();
             let failed = memory.failure.is_some_and(|f| f.version == ready.version && now() - f.at < DAY);
-            let by_hand = memory.mode == Mode::Notify || app.kind == Kind::Visible;
-            let needs_admin = found.copy.as_ref().is_none_or(|c| c.machine);
-            if !failed && !by_hand && !needs_admin && !self.is_running(&app, &found) {
+            if !failed && self.is_alone(&app, &found) && !self.is_running(&app, &found) {
                 self.install(&app.id, &ready.version, false);
+                return true;
             }
         }
+        false
+    }
+
+    /// Lo automático se confirma con los datos y los ajustes de ahora: la espera pudo empezar de nuevo.
+    fn still(&mut self, app: &App, version: &str, asked: bool) -> Result<(), String> {
+        self.state.settings = lock(&self.shared).settings.clone();
+        let found = self.find(app).0;
+        let ready = self.plan(app, &found).ready.is_some_and(|r| r.version == version);
+        if self.leaving.load(Ordering::Relaxed) || !(asked || ready && self.is_alone(app, &found)) {
+            return Err(net::CANCELLED.into());
+        }
+        Ok(())
     }
 
     fn install(&mut self, id: &str, version: &str, asked: bool) {
@@ -432,6 +508,9 @@ impl Work {
         let result = self.try_install(&app, version, asked);
         self.phase(id, Phase::Idle);
         let _ = std::fs::remove_dir_all(self.downloads());
+        if result.as_ref().is_err_and(|e| e == net::CANCELLED) {
+            return;
+        }
         self.look();
         let memory = self.state.memory.entry(id.to_owned()).or_default();
         match result {
@@ -439,14 +518,18 @@ impl Work {
                 memory.failure = None;
                 self.state.log(now(), &app.name, text.clone(), Mark::Good);
                 if !asked {
-                    let old = before.map_or_else(String::new, |c| format!("Tenías la {}.", c.version));
-                    lock(&self.shared).notes.push((format!("{}: {text}", app.name), old));
+                    let old = before.map_or_else(String::new, |c| tf!("Tenías la {0}.", c.version));
+                    lock(&self.shared).notes.push(Note { title: format!("{}: {text}", app.name), text: old, important: false });
                 }
                 self.say(format!("{}: {text}", app.name), Mark::Good);
             }
             Err(text) => {
                 memory.failure = Some(Failure { version: version.to_owned(), at: now(), text: text.clone() });
                 self.state.log(now(), &app.name, format!("{version}: {text}"), Mark::Bad);
+                if !asked {
+                    let title = tf!("No pude actualizar {0}", app.name);
+                    lock(&self.shared).notes.push(Note { title, text: text.clone(), important: true });
+                }
                 self.say(format!("{}: {text}", app.name), Mark::Bad);
             }
         }
@@ -457,36 +540,37 @@ impl Work {
         if now() - self.checked(&app.id) > FRESH {
             self.check(std::slice::from_ref(app));
             if let Some(e) = self.offline.clone() {
-                return Err(e);
+                return Err(if asked { e } else { net::CANCELLED.into() });
             }
         }
+        self.still(app, version, asked)?;
         let found = self.find(app).0;
         if found.hands_off {
-            return Err(found.note.unwrap_or_else(|| "No reconozco esa copia.".into()));
+            return Err(found.note.unwrap_or_else(|| t!("No reconozco esa copia.").into()));
         }
         let form = found.copy.as_ref().map_or(Form::Fresh, |c| c.form);
         let releases = self.state.memory.get(&app.id).map(|m| m.releases.clone()).unwrap_or_default();
-        let release = releases.into_iter().find(|r| r.version == version).ok_or("Esa versión ya no está publicada.")?;
+        let release = releases.into_iter().find(|r| r.version == version).ok_or(t!("Esa versión ya no está publicada."))?;
         if let Some(why) = release.blocked {
             return Err(why);
         }
-        let asset = rules::file(&release, form).cloned().ok_or("Esa versión no trae un archivo que pueda verificar.")?;
+        let asset = rules::file(&release, form).cloned().ok_or(t!("Esa versión no trae un archivo que pueda verificar."))?;
         let closed = |work: &mut Self| {
             work.processes = system::processes();
             if work.is_running(app, &found) {
-                Err(format!("Ciérrala del todo, también en la bandeja del sistema, para instalar la {version}."))
+                Err(tf!("Ciérrala del todo, también en la bandeja del sistema, para instalar la {0}.", version))
             } else {
                 Ok(())
             }
         };
         closed(self)?;
         let folder = self.downloads();
-        std::fs::create_dir_all(&folder).map_err(|e| format!("No pude crear la carpeta de descargas: {e}"))?;
+        std::fs::create_dir_all(&folder).map_err(|e| tf!("No pude crear la carpeta de descargas: {0}", e))?;
         // El nombre viene de un patrón conocido, pero igual se descarta cualquier carpeta que traiga.
-        let name = Path::new(&asset.name).file_name().ok_or("El nombre del archivo no es válido.")?;
+        let name = Path::new(&asset.name).file_name().ok_or(t!("El nombre del archivo no es válido."))?;
         let file = folder.join(name);
         self.phase(&app.id, Phase::Downloading(0.0));
-        let (shared, wake, id) = (&self.shared, &self.wake, &app.id);
+        let (shared, wake, id, leaving) = (&self.shared, &self.wake, &app.id, &self.leaving);
         let mut last = Instant::now();
         self.net.download(&asset, &file, |part| {
             if last.elapsed() > Duration::from_millis(80) {
@@ -496,43 +580,47 @@ impl Work {
                 }
                 wake();
             }
+            !leaving.load(Ordering::Relaxed)
         })?;
+        self.still(app, version, asked)?;
         closed(self)?;
         let kind = install::kind(app, &file);
         if kind == Kind::Visible && !asked {
-            return Err("Su instalador necesita que completes los pasos: pulsa Actualizar.".into());
+            return Err(t!("Su instalador necesita que completes los pasos: haz clic en Actualizar.").into());
         }
         if net::sha256(&file).ok() != asset.sha256 {
-            return Err("La descarga cambió en el disco. No la instalo.".into());
+            return Err(t!("La descarga cambió en el disco. No la instalo.").into());
         }
         self.phase(&app.id, Phase::Installing);
         if app.is_self() {
             let real = system::file_version(&file);
             if real.and_then(|v| app.compare(&v, version)).is_none_or(|o| o.is_ne()) {
-                return Err(format!("Ese archivo no es la {version}. No lo instalo."));
+                return Err(tf!("Ese archivo no es la {0}. No lo instalo.", version));
             }
         }
-        let placed = install::apply(app, found.copy.as_ref(), &file)?;
+        let placed = install::apply(app, found.copy.as_ref(), &file, self.state.settings.folder.as_deref())?;
         if app.is_self() {
             self.renewed = Some(Renewed { version: version.to_owned(), asked });
-            return Ok(format!("actualizada a la {version}"));
+            return Ok(tf!("actualizada a la {0}", version));
         }
         if let Some(known) = self.state.custom.iter_mut().find(|a| a.id == app.id) {
             known.kind = kind;
         }
-        if placed.is_some() {
-            self.state.memory.entry(app.id.clone()).or_default().located = placed;
+        if let Some(exe) = placed {
+            let memory = self.state.memory.entry(app.id.clone()).or_default();
+            memory.placed = Placed::new(version, &exe);
+            memory.located = Some(exe);
         }
         self.look();
         // Lo que cuenta es lo que quedó en el equipo, no lo que dijo el instalador.
         let left = self.find(app).0.copy;
         match left {
             Some(copy) if app.compare(&copy.version, version).is_some_and(|o| o.is_ge()) => {
-                Ok(if form == Form::Fresh { format!("instalada la {version}") } else { format!("actualizada a la {version}") })
+                Ok(if form == Form::Fresh { tf!("instalada la {0}", version) } else { tf!("actualizada a la {0}", version) })
             }
-            Some(copy) => Err(format!("El instalador terminó, pero sigue la {}.", copy.version)),
-            None if app.custom => Ok(format!("instalador de la {version} completado, pero no la encuentro en el equipo")),
-            None => Err("El instalador terminó, pero no encuentro la app.".into()),
+            Some(copy) => Err(tf!("El instalador terminó, pero sigue la {0}.", copy.version)),
+            None if app.custom => Ok(tf!("instalador de la {0} completado, pero no la encuentro en el equipo", version)),
+            None => Err(t!("El instalador terminó, pero no encuentro la app.").into()),
         }
     }
 
@@ -545,7 +633,7 @@ impl Work {
                 self.notify();
                 match &self.offline {
                     Some(e) => self.say(e.clone(), Mark::Bad),
-                    None => self.say("Todo consultado", Mark::Good),
+                    None => self.say(t!("Todo consultado"), Mark::Good),
                 }
             }
             Order::Install { id, version } => {
@@ -568,7 +656,7 @@ impl Work {
             Order::Mode(id, mode) => self.state.memory.entry(id).or_default().mode = mode,
             Order::Locate(id, path) => self.locate(&id, path),
             Order::OwnUpdater { id, on } => self.own_updater(&id, on),
-            Order::Settings(settings) => self.state.settings = settings,
+            Order::Settings => self.state.settings = lock(&self.shared).settings.clone(),
             Order::Probe(text) => self.look_up(&text),
             Order::Forget => self.probe = None,
             Order::Add { file, installer } => {
@@ -584,17 +672,17 @@ impl Work {
                 self.state.remove(&id);
             }
             Order::Export(path) => match self.state.export(&path) {
-                Ok(()) => self.say("Lista exportada", Mark::Good),
-                Err(e) => self.say(format!("No pude guardar la lista: {e}"), Mark::Bad),
+                Ok(()) => self.say(t!("Lista exportada"), Mark::Good),
+                Err(e) => self.say(tf!("No pude guardar la lista: {0}", e), Mark::Bad),
             },
             Order::Import(path) => {
-                let text = std::fs::read_to_string(&path).map_err(|e| format!("No pude abrir la lista: {e}"));
+                let text = std::fs::read_to_string(&path).map_err(|e| tf!("No pude abrir la lista: {0}", e));
                 match text.and_then(|t| self.state.import(&t)) {
-                    Ok(0) => self.say("Ya tenías todo lo de esa lista", Mark::Note),
+                    Ok(0) => self.say(t!("Ya tenías todo lo de esa lista"), Mark::Note),
                     Ok(n) => {
                         let new: Vec<App> = self.state.apps().into_iter().filter(|a| self.checked(&a.id) == 0).collect();
                         self.check(&new);
-                        self.say(if n == 1 { "Añadida una app".into() } else { format!("Añadidas {n} apps") }, Mark::Good);
+                        self.say(if n == 1 { t!("Añadida una app").into() } else { tf!("Añadidas {0} apps", n) }, Mark::Good);
                     }
                     Err(e) => self.say(e, Mark::Bad),
                 }
@@ -615,9 +703,10 @@ impl Work {
         if let Some(path) = &path {
             let own = self.entries.iter().any(|e| e.key.eq_ignore_ascii_case(&app.key) && system::inside(path, &e.dir));
             if own {
-                return self.say("Esa es la copia instalada, ya la gestiono.", Mark::Note);
+                return self.say(t!("Esa es la copia instalada, ya la gestiono."), Mark::Note);
             }
-            if let Err(e) = detect::portable(&app, path) {
+            let placed = self.state.memory.get(id).and_then(|m| m.placed.as_ref());
+            if let Err(e) = detect::portable(&app, path, placed) {
                 return self.say(e, Mark::Bad);
             }
         }
@@ -630,14 +719,16 @@ impl Work {
         let Some(own) = self.own(&app, &found) else { return };
         self.processes = system::processes();
         if own.closed_only && self.is_running(&app, &found) {
-            return self
-                .say(format!("Cierra {} del todo, también en la bandeja del sistema, y vuelve a pulsar.", app.name), Mark::Note);
+            return self.say(
+                tf!("Cierra {0} del todo, también en la bandeja del sistema, y vuelve a intentarlo.", app.name),
+                Mark::Note,
+            );
         }
         match own.set(on) {
-            Ok(()) if on => self.say(format!("{} vuelve a actualizarse sola", app.name), Mark::Note),
+            Ok(()) if on => self.say(tf!("{0} vuelve a actualizarse sola", app.name), Mark::Note),
             Ok(()) => {
-                self.state.log(now(), &app.name, "actualización automática desactivada", Mark::Note);
-                self.say(format!("{} ya no se actualiza sola", app.name), Mark::Good);
+                self.state.log(now(), &app.name, t!("actualización automática desactivada"), Mark::Note);
+                self.say(tf!("{0} ya no se actualiza sola", app.name), Mark::Good);
             }
             Err(e) => self.say(e, Mark::Bad),
         }
@@ -645,8 +736,10 @@ impl Work {
 
     fn look_up(&mut self, text: &str) {
         let Some(repo) = catalog::parse_repo(text) else {
-            self.probe =
-                Some(Probe { error: Some("Escribe dueño/repositorio o pega el enlace de GitHub.".into()), ..Probe::default() });
+            self.probe = Some(Probe {
+                error: Some(t!("Escribe dueño/repositorio o pega el enlace de GitHub.").into()),
+                ..Probe::default()
+            });
             return;
         };
         self.probe = Some(Probe { busy: true, repo: repo.clone(), ..Probe::default() });
@@ -654,10 +747,10 @@ impl Work {
         let found = self.net.repo(&repo).and_then(|(repo_id, repo, about)| {
             let list = self.net.releases(repo_id)?;
             let stable = list.as_array().into_iter().flatten().find(|r| release::is_stable(r));
-            let latest = stable.ok_or("No tiene versiones estables publicadas.")?;
+            let latest = stable.ok_or(t!("No tiene versiones estables publicadas."))?;
             let files = catalog::candidates(&release::asset_names(latest));
             if files.is_empty() {
-                return Err("Su última versión no trae un .exe ni un .msi para Windows de 64 bits.".into());
+                return Err(t!("Su última versión no trae un .exe ni un .msi para Windows de 64 bits.").into());
             }
             let version = crate::version::clean(latest["tag_name"].as_str().unwrap_or_default()).to_owned();
             Ok(Probe { busy: false, repo, repo_id, about, version, files, error: None })
@@ -669,22 +762,22 @@ impl Work {
 /// «mañana», «en 2 días». Redondea hacia arriba para no prometer antes de tiempo.
 pub fn ahead(seconds: i64) -> String {
     match seconds {
-        ..=0 => "ahora".into(),
-        1..=3600 => "en menos de una hora".into(),
-        s if s < DAY => format!("en {} horas", (s + 3599) / 3600),
-        s if s == DAY => "en 1 día".into(),
-        s => format!("en {} días", (s + DAY - 1) / DAY),
+        ..=0 => t!("ahora").into(),
+        1..=3600 => t!("en menos de una hora").into(),
+        s if s < DAY => tf!("en {0} horas", (s + 3599) / 3600),
+        s if s == DAY => t!("en 1 día").into(),
+        s => tf!("en {0} días", (s + DAY - 1) / DAY),
     }
 }
 
 /// «hoy», «hace 2 días».
 pub fn ago(seconds: i64) -> String {
     match seconds {
-        ..60 => "ahora mismo".into(),
-        s if s < 3600 => format!("hace {} min", s / 60),
-        s if s < DAY => format!("hace {} h", s / 3600),
-        s if s < 2 * DAY => "hace 1 día".into(),
-        s => format!("hace {} días", s / DAY),
+        ..60 => t!("ahora mismo").into(),
+        s if s < 3600 => tf!("hace {0} min", s / 60),
+        s if s < DAY => tf!("hace {0} h", s / 3600),
+        s if s < 2 * DAY => t!("hace 1 día").into(),
+        s => tf!("hace {0} días", s / DAY),
     }
 }
 

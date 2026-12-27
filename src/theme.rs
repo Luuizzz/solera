@@ -30,6 +30,9 @@ pub mod icon {
     pub const SEARCH: &str = "\u{e151}";
     pub const DOWN: &str = "\u{e06d}";
     pub const RIGHT: &str = "\u{e06f}";
+    pub const FOLDER: &str = "\u{e0d7}";
+    pub const OPEN: &str = "\u{e0b9}";
+    pub const RESET: &str = "\u{e148}";
     pub const LOCK: &str = "\u{e10b}";
     pub const MINIMIZE: &str = "\u{e11c}";
     pub const MAXIMIZE: &str = "\u{e167}";
