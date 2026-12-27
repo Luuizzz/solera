@@ -337,8 +337,8 @@ impl Work {
         for app in apps {
             self.phase(&app.id, Phase::Checking);
             let list = self.net.releases(app.repo_id);
-            let releases =
-                list.and_then(|l| release::read(app, &l).ok_or_else(|| "GitHub contestó algo que no entiendo.".into()));
+            let releases = list
+                .and_then(|l| release::read(app, &l).ok_or_else(|| "GitHub devolvió una respuesta que no se pudo leer.".into()));
             self.phase(&app.id, Phase::Idle);
             match releases {
                 Ok(mut releases) => {
@@ -453,7 +453,7 @@ impl Work {
         let closed = |work: &mut Self| {
             work.processes = system::processes();
             if work.is_running(app, &found) {
-                Err(format!("Ciérrala del todo, también junto al reloj, para poner la {version}."))
+                Err(format!("Ciérrala del todo, también en la bandeja del sistema, para instalar la {version}."))
             } else {
                 Ok(())
             }
@@ -462,7 +462,7 @@ impl Work {
         let folder = self.downloads();
         std::fs::create_dir_all(&folder).map_err(|e| format!("No pude crear la carpeta de descargas: {e}"))?;
         // El nombre viene de un patrón conocido, pero igual se descarta cualquier carpeta que traiga.
-        let name = Path::new(&asset.name).file_name().ok_or("El archivo tiene un nombre raro.")?;
+        let name = Path::new(&asset.name).file_name().ok_or("El nombre del archivo no es válido.")?;
         let file = folder.join(name);
         self.phase(&app.id, Phase::Downloading(0.0));
         let (shared, wake, id) = (&self.shared, &self.wake, &app.id);
@@ -479,7 +479,7 @@ impl Work {
         closed(self)?;
         let kind = install::kind(app, &file);
         if kind == Kind::Visible && !asked {
-            return Err("Su instalador hay que seguirlo a mano: pulsa Actualizar.".into());
+            return Err("Su instalador necesita que completes los pasos: pulsa Actualizar.".into());
         }
         if net::sha256(&file).ok() != asset.sha256 {
             return Err("La descarga cambió en el disco. No la instalo.".into());
@@ -553,7 +553,7 @@ impl Work {
                 self.state.remove(&id);
             }
             Order::Export(path) => match self.state.export(&path) {
-                Ok(()) => self.say("Lista guardada", Mark::Good),
+                Ok(()) => self.say("Lista exportada", Mark::Good),
                 Err(e) => self.say(format!("No pude guardar la lista: {e}"), Mark::Bad),
             },
             Order::Import(path) => {
@@ -599,12 +599,13 @@ impl Work {
         let Some(own) = self.own(&app, &found) else { return };
         self.processes = system::processes();
         if own.closed_only && self.is_running(&app, &found) {
-            return self.say(format!("Cierra {} del todo, también junto al reloj, y vuelve a pulsar.", app.name), Mark::Note);
+            return self
+                .say(format!("Cierra {} del todo, también en la bandeja del sistema, y vuelve a pulsar.", app.name), Mark::Note);
         }
         match own.set(on) {
             Ok(()) if on => self.say(format!("{} vuelve a actualizarse sola", app.name), Mark::Note),
             Ok(()) => {
-                self.state.log(now(), &app.name, "actualización propia apagada", Mark::Note);
+                self.state.log(now(), &app.name, "actualización automática desactivada", Mark::Note);
                 self.say(format!("{} ya no se actualiza sola", app.name), Mark::Good);
             }
             Err(e) => self.say(e, Mark::Bad),

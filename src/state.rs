@@ -43,7 +43,7 @@ pub struct Memory {
     pub skipped: Vec<String>,
     /// Última versión de la que se avisó.
     pub notified: Option<String>,
-    /// Ejecutable de la copia portátil.
+    /// Ejecutable de la copia portable.
     pub located: Option<PathBuf>,
     /// SHA-256 visto la primera vez en cada archivo. Si cambia, alguien reemplazó el archivo.
     pub digests: BTreeMap<String, String>,

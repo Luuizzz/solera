@@ -47,7 +47,7 @@ impl Net {
         let request = self.agent.get(format!("{}{path}", self.api)).header("Accept", "application/vnd.github+json");
         let mut response = request.header("X-GitHub-Api-Version", "2022-11-28").call().map_err(|e| explain(&e))?;
         let text = response.body_mut().with_config().limit(MAX_JSON).read_to_string().map_err(|e| explain(&e))?;
-        serde_json::from_str(&text).map_err(|_| "GitHub contestó algo que no entiendo.".into())
+        serde_json::from_str(&text).map_err(|_| "GitHub devolvió una respuesta que no se pudo leer.".into())
     }
 
     /// Por identificador y no por nombre: si el dueño lo abandona y otro ocupa el nombre, no se sigue al nuevo.
@@ -117,14 +117,14 @@ pub fn sha256(path: &Path) -> std::io::Result<String> {
 
 fn explain(error: &ureq::Error) -> String {
     match error {
-        ureq::Error::StatusCode(403 | 429) => "GitHub pide esperar antes de volver a consultar.".into(),
+        ureq::Error::StatusCode(403 | 429) => "GitHub limitó las consultas. Solera lo intentará más tarde.".into(),
         ureq::Error::StatusCode(404) => "GitHub no encuentra el repositorio o el archivo.".into(),
-        ureq::Error::StatusCode(code) => format!("GitHub contestó con el error {code}."),
+        ureq::Error::StatusCode(code) => format!("GitHub respondió con el error {code}."),
         ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => "No hay conexión con GitHub.".into(),
-        ureq::Error::Timeout(_) => "GitHub tardó demasiado en contestar.".into(),
+        ureq::Error::Timeout(_) => "GitHub tardó demasiado en responder.".into(),
         other if other.to_string().contains("certificate") => {
             "Windows no pudo comprobar que sea GitHub. Puede ser un antivirus o la red.".into()
         }
-        other => format!("No pude hablar con GitHub: {other}"),
+        other => format!("No se pudo conectar con GitHub: {other}"),
     }
 }

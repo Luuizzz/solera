@@ -1,4 +1,4 @@
-//! Icono junto al reloj y una sola copia de la app abierta.
+//! Icono de la bandeja del sistema y una sola copia de la app abierta.
 
 /// Lo que se pide desde el icono.
 #[cfg_attr(not(windows), allow(dead_code))]

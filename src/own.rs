@@ -24,7 +24,7 @@ pub struct Own {
     pub closed_only: bool,
 }
 
-/// `root` es la carpeta de una copia portátil, que guarda sus ajustes al lado.
+/// `root` es la carpeta de una copia portable, que guarda sus ajustes al lado.
 pub fn of(id: &str, root: Option<&Path>) -> Option<Own> {
     let roaming = || std::env::var_os("APPDATA").map(PathBuf::from);
     let (path, format) = match (id, root) {

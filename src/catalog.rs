@@ -35,7 +35,7 @@ pub struct App {
     /// Nombres del instalador, si no es el mismo archivo.
     #[serde(default)]
     pub fresh: Vec<String>,
-    /// Nombres del archivo para una copia portátil. Vacío: no se tocan las portátiles.
+    /// Nombres del archivo para una copia portable. Vacío: no se tocan las portables.
     #[serde(default)]
     pub portable: Vec<String>,
     /// Clave de desinstalación en el registro. Vacía: se busca por nombre.

@@ -27,7 +27,7 @@ pub struct Release {
     pub update: Option<Asset>,
     /// Archivo con el que se instala por primera vez.
     pub fresh: Option<Asset>,
-    /// Archivo para una copia portátil.
+    /// Archivo para una copia portable.
     pub portable: Option<Asset>,
     /// Por qué no se debe instalar.
     pub blocked: Option<String>,
