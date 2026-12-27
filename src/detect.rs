@@ -72,6 +72,13 @@ pub fn portable(app: &App, exe: &Path) -> Result<Copy, String> {
     Ok(Copy { version, form: Form::Portable, root, exe: exe.to_owned(), machine: false })
 }
 
+/// La copia de Solera que está abierta.
+pub fn this(version: String) -> Found {
+    let exe = system::me().to_owned();
+    let root = exe.parent().map(Path::to_owned).unwrap_or_default();
+    Found { copy: Some(Copy { version, form: Form::Portable, root, exe, machine: false }), ..Found::default() }
+}
+
 /// `located` es la portable que se señaló a mano o que se vio abierta alguna vez.
 pub fn find(app: &App, entries: &[Entry], processes: &[Process], located: Option<&Path>) -> (Found, Option<PathBuf>) {
     let registered = registered(app, entries);

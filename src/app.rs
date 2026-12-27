@@ -202,6 +202,18 @@ impl Solera {
         ctx.send_viewport_cmd(ViewportCommand::Focus);
     }
 
+    /// Tras actualizarse a sí misma. Con la ventana abierta espera, salvo que lo pidieras tú.
+    fn reopen(&mut self, ctx: &Context, now: bool) {
+        let Some(renewed) = &self.snap.renewed else { return };
+        let idle = self.snap.views.iter().all(|v| v.phase == Phase::Idle);
+        if self.quitting || !idle || !(now || renewed.asked || self.hidden) {
+            return;
+        }
+        crate::REOPEN.store(if self.hidden { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+        self.quitting = true;
+        ctx.send_viewport_cmd(ViewportCommand::Close);
+    }
+
     fn attend_tray(&mut self, ctx: &Context) {
         while let Some(ask) = self.tray.poll() {
             match ask {
@@ -302,7 +314,7 @@ impl Solera {
 
     fn apps(&mut self, ui: &mut Ui) {
         let snap = self.snap.clone();
-        let (personal, shown): (Vec<_>, Vec<_>) = snap.views.iter().partition(|v| v.app.personal);
+        let (personal, shown): (Vec<_>, Vec<_>) = snap.views.iter().filter(|v| !v.app.is_self()).partition(|v| v.app.personal);
         let missing = shown.iter().filter(|v| v.found.copy.is_none() && v.plan.ready.is_some() && v.phase == Phase::Idle).count();
         let ready = shown.iter().filter(|v| v.found.copy.is_some() && v.plan.ready.is_some()).count();
         let resting = shown.iter().filter(|v| v.found.copy.is_some() && !v.plan.waiting.is_empty()).count();
@@ -600,6 +612,8 @@ impl Solera {
             }
         };
         let mut startup = self.startup;
+        let me = self.snap.views.iter().find(|v| v.app.is_self()).cloned();
+        let mut restart = false;
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 12.0;
             card(ui, |ui| {
@@ -625,6 +639,45 @@ impl Solera {
                     },
                 );
             });
+            if let Some(me) = &me {
+                card(ui, |ui| {
+                    let days = new.days;
+                    let text = format!(
+                        "Con la misma espera que tus apps: avisa a los {} días y se instala a los {}.",
+                        days.notify, days.install
+                    );
+                    row(ui, "Actualizar Solera automáticamente", &text, &mut |ui| {
+                        let mut on = me.mode != Mode::Notify;
+                        if switch(ui, &mut on, "Actualizar Solera automáticamente", ACCENT).changed() {
+                            let mode = if on { Mode::General } else { Mode::Notify };
+                            self.engine.send(Order::Mode(me.app.id.clone(), mode));
+                        }
+                    });
+                    let version = env!("CARGO_PKG_VERSION");
+                    let text = match &self.snap.renewed {
+                        Some(r) => format!("La {} está lista. Se aplica al cerrar la ventana o al reiniciar.", r.version),
+                        None => status(me, new.automatic, days, self.snap.now).0,
+                    };
+                    let next = me.plan.ready.as_ref().or_else(|| me.plan.waiting.iter().min_by_key(|p| p.since));
+                    row(ui, &format!("Tienes la {version}"), &text, &mut |ui| {
+                        if self.snap.renewed.is_some() {
+                            restart |= primary_button(ui, icon::REFRESH, "Reiniciar", true).clicked();
+                            return;
+                        }
+                        let idle = me.phase == Phase::Idle;
+                        if let Some(ready) = me.plan.ready.as_ref().filter(|_| idle)
+                            && primary_button(ui, icon::DOWNLOAD, "Actualizar", true).clicked()
+                        {
+                            self.engine.send(Order::Install { id: me.app.id.clone(), version: ready.version.clone() });
+                        }
+                        if let Some(next) = next
+                            && text_button(ui, icon::SEARCH, "Novedades").clicked()
+                        {
+                            ui.ctx().open_url(OpenUrl::new_tab(&next.page));
+                        }
+                    });
+                });
+            }
             card(ui, |ui| {
                 let text = "Exporta tus apps a un archivo para otra PC o para compartirlas. Las personales no se incluyen.";
                 row(ui, "Mi lista", text, &mut |ui| {
@@ -650,6 +703,9 @@ impl Solera {
             );
             label(ui, text, theme::regular(12.0), TEXT_3);
         });
+        if restart {
+            self.reopen(&ui.ctx().clone(), true);
+        }
         if startup != self.startup {
             self.set_startup(&ui.ctx().clone(), startup);
         }
@@ -798,6 +854,7 @@ impl eframe::App for Solera {
             self.tray.notify(&title, if text.is_empty() { "Todo listo" } else { &text });
         }
         self.attend_tray(ctx);
+        self.reopen(ctx, false);
         let pending = self.snap.views.iter().filter(|v| v.found.copy.is_some() && v.plan.ready.is_some()).count();
         self.tray.update(&if pending == 0 { "Solera".into() } else { format!("Solera\n{pending} por actualizar") });
     }

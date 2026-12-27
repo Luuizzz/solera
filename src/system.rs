@@ -205,6 +205,12 @@ mod imp {
 
 pub use imp::{file_version, installed, processes, starts_at_login};
 
+/// El propio ejecutable. Se recuerda al empezar, porque al actualizarse cambia de nombre.
+pub fn me() -> &'static Path {
+    static ME: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    ME.get_or_init(|| std::env::current_exe().unwrap_or_default())
+}
+
 fn parts(path: &Path) -> Vec<String> {
     let text = path.to_string_lossy().replace('/', "\\").to_lowercase();
     text.trim_start_matches("\\\\?\\").split('\\').filter(|p| !p.is_empty()).map(str::to_owned).collect()

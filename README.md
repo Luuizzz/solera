@@ -16,13 +16,17 @@ Solo cuentan las versiones estables. Las que el autor marca como «Pre-release»
 
 Usa el proyecto original y no un fork, y añade solo autores en los que confíes.
 
-Solera puede desactivar la actualización automática de rustyfiles, Aeri y Zed. En las apps que añadas tú, eso se cambia dentro de la propia app.
+Solera puede desactivar la actualización automática de rustyfiles, Aeri y Zed. En las apps que añadas tú, eso se cambia dentro de la propia app. Stream Tube solo pregunta al abrirse: se apaga en sus ajustes, en «Check for updates at startup».
 
 ## Apps incluidas
 
-rustyfiles, Aeri (antes ytm-rs) y Zed. Rays Tuner va en «Personales», que no entra en «Instalar todo» ni en la lista que se comparte.
+rustyfiles, Aeri (antes ytm-rs), Zed y Stream Tube. Rays Tuner va en «Personales», que no entra en «Instalar todo» ni en la lista que se comparte.
 
 La lista se guarda y se abre desde Ajustes, para llevarla a otra PC o pasársela a alguien.
+
+## Se actualiza a sí misma
+
+Solera espera con sus propias versiones lo mismo que con las demás. Cambia su `.exe` en la misma carpeta, deja el anterior como `.anterior` y se reinicia cuando la ventana está cerrada. Se desactiva en Ajustes.
 
 ## Cómo protege
 
