@@ -18,9 +18,15 @@ mod version;
 mod widgets;
 mod window;
 
+use std::sync::atomic::{AtomicU8, Ordering};
+
 use eframe::egui::ViewportBuilder;
 
+/// Volver a abrirse al salir, tras actualizarse: 1 con ventana, 2 en la bandeja.
+pub static REOPEN: AtomicU8 = AtomicU8::new(0);
+
 fn main() -> eframe::Result {
+    let me = system::me();
     let dirs = directories::ProjectDirs::from("", "", "Solera");
     let dir = dirs.map_or_else(|| "Solera".into(), |d| d.data_local_dir().to_owned());
     match tray::instance() {
@@ -49,6 +55,15 @@ fn main() -> eframe::Result {
     if let Err(e) = &result {
         let text = format!("No pude iniciar la interfaz gráfica.\n\n{e}");
         rfd::MessageDialog::new().set_level(rfd::MessageLevel::Error).set_title("Solera").set_description(text).show();
+    }
+    // Aquí ya no queda icono ni motor. La copia nueva espera a que este proceso termine.
+    let reopen = REOPEN.load(Ordering::Relaxed);
+    if reopen > 0 {
+        let hidden = (reopen == 2).then_some(startup::HIDDEN);
+        if let Err(e) = std::process::Command::new(me).args(hidden).spawn() {
+            let text = format!("Solera se actualizó, pero no pude volver a abrirla: {e}");
+            rfd::MessageDialog::new().set_title("Solera").set_description(text).show();
+        }
     }
     result
 }

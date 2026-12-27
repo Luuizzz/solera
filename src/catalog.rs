@@ -51,9 +51,19 @@ pub struct App {
     /// Va en el apartado plegado y no forma parte de la lista que se comparte.
     #[serde(default)]
     pub personal: bool,
+    /// Cuentas a las que su autor anunció que muda el proyecto. Cualquier otra bloquea sus versiones.
+    #[serde(default)]
+    pub heirs: Vec<String>,
 }
 
+/// La propia Solera, que se actualiza con las mismas reglas.
+pub const SELF: &str = "solera";
+
 impl App {
+    pub fn is_self(&self) -> bool {
+        self.id == SELF
+    }
+
     /// Aeri numeró como 2.0.x unas versiones entre la 0.3.4 y la 0.4.0. Su propio actualizador hace esta corrección.
     fn numbered(&self, version: &str) -> String {
         match version::clean(version).strip_prefix("2.0.") {
@@ -96,6 +106,7 @@ pub fn builtin() -> Vec<App> {
         args: Vec::new(),
         custom: false,
         personal: false,
+        heirs: Vec::new(),
     };
     vec![
         App {
@@ -146,6 +157,28 @@ pub fn builtin() -> Vec<App> {
             key: "{2DB0DA96-CA55-49BB-AF4F-64AF36A86712}_is1".into(),
             args: list(&["/MERGETASKS=!desktopicon"]),
             ..app("zed", "Zed", "Editor de código", "zed-industries/zed", 340_547_520, Kind::Inno, &["Zed-x86_64.exe"])
+        },
+        // Su portable no declara la versión, así que solo se gestiona la instalada.
+        App {
+            exe: "streamtube.exe".into(),
+            key: "{6F1D7C1E-5B7A-4C1D-9A55-2E7A0C3B9F41}_is1".into(),
+            args: list(&["/MERGETASKS=!desktopicon"]),
+            heirs: list(&["StreamTubeProject"]),
+            ..app(
+                "streamtube",
+                "Stream Tube",
+                "Cliente de YouTube",
+                "Avaneesh-Inamdar/Stream-Tube-Desktop",
+                1_467_880_545,
+                Kind::Inno,
+                &["StreamTube-{v}-setup.exe"],
+            )
+        },
+        App {
+            portable: list(&["solera.exe"]),
+            exe: "solera.exe".into(),
+            personal: true,
+            ..app(SELF, "Solera", "Esta app", "Luuizzz/solera", 1_513_165_706, Kind::Portable, &["solera.exe"])
         },
     ]
 }
@@ -213,6 +246,7 @@ pub fn custom(repo: &str, repo_id: u64, about: &str, version: &str, file: &str, 
         args: Vec::new(),
         custom: true,
         personal: false,
+        heirs: Vec::new(),
         name,
     }
 }
@@ -274,6 +308,13 @@ mod tests {
         assert_eq!(app.about, "Lightweight Armoury Crate alternative for Asus laptops with nearly the same…");
         let app = custom("x/tool", 7, "", "1.2.0", "tool-1.2.0-x64.exe", false);
         assert_eq!((app.exe.as_str(), app.about.as_str()), ("tool.exe", "x/tool"));
+    }
+
+    #[test]
+    fn solera_is_not_shared() {
+        let me = builtin().into_iter().find(App::is_self).unwrap();
+        assert!(me.personal && me.kind == Kind::Portable);
+        assert_eq!(builtin().iter().filter(|a| !a.heirs.is_empty()).count(), 1, "solo se admiten mudanzas anunciadas");
     }
 
     #[test]

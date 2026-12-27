@@ -60,8 +60,17 @@ pub struct Probe {
     pub error: Option<String>,
 }
 
+/// Solera ya cambió su propio archivo y falta reiniciarla.
+#[derive(Debug, Clone)]
+pub struct Renewed {
+    pub version: String,
+    /// Lo pidió el usuario, así que no hay que esperar a que cierre la ventana.
+    pub asked: bool,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
+    pub renewed: Option<Renewed>,
     pub views: Vec<View>,
     pub settings: Settings,
     pub history: Vec<Event>,
@@ -152,6 +161,7 @@ struct Work {
     offline: Option<String>,
     probe: Option<Probe>,
     queue: Vec<(String, String)>,
+    renewed: Option<Renewed>,
 }
 
 /// Señala lo que impide confiar en un release y recuerda el SHA-256 de cada archivo.
@@ -168,7 +178,8 @@ fn vet(app: &App, releases: &mut [Release], digests: &mut BTreeMap<String, Strin
         }
         let owner = app.repo.split('/').next().unwrap_or_default();
         let theirs = release.page.strip_prefix("https://github.com/").and_then(|p| p.split('/').next());
-        if !theirs.is_some_and(|t| t.eq_ignore_ascii_case(owner)) {
+        let known = |t: &str| t.eq_ignore_ascii_case(owner) || app.heirs.iter().any(|h| h.eq_ignore_ascii_case(t));
+        if !theirs.is_some_and(known) {
             let who = theirs.unwrap_or("otra cuenta");
             release.blocked = Some(format!("El repositorio ahora es de {who}, no de {owner}. No instalo nada suyo."));
         }
@@ -190,6 +201,7 @@ impl Work {
             offline: None,
             probe: None,
             queue: Vec::new(),
+            renewed: None,
         }
     }
 
@@ -264,6 +276,10 @@ impl Work {
     }
 
     fn find(&self, app: &App) -> (Found, Option<PathBuf>) {
+        if app.is_self() {
+            let version = self.renewed.as_ref().map_or(env!("CARGO_PKG_VERSION"), |r| &r.version).to_owned();
+            return (detect::this(version), None);
+        }
         let located = self.state.memory.get(&app.id).and_then(|m| m.located.as_deref());
         detect::find(app, &self.entries, self.processes.as_deref().unwrap_or_default(), located)
     }
@@ -271,6 +287,10 @@ impl Work {
     /// Sin lista de procesos no se puede saber, así que cuenta como abierta.
     fn is_running(&self, app: &App, found: &Found) -> bool {
         let Some(copy) = &found.copy else { return false };
+        if app.is_self() {
+            // Windows deja apartar un programa abierto. El cambio se nota al reiniciar.
+            return false;
+        }
         if app.kind == Kind::Portable {
             // Vive en una carpeta cualquiera, quizá con otras apps: solo cuenta su propio archivo.
             let same = |p: &Process| p.path.as_ref().is_some_and(|p| system::inside(p, &copy.exe));
@@ -318,6 +338,7 @@ impl Work {
         shared.history.clone_from(&self.state.history);
         shared.probe.clone_from(&self.probe);
         shared.offline.clone_from(&self.offline);
+        shared.renewed.clone_from(&self.renewed);
         shared.now = now();
         drop(shared);
         (self.wake)();
@@ -485,7 +506,17 @@ impl Work {
             return Err("La descarga cambió en el disco. No la instalo.".into());
         }
         self.phase(&app.id, Phase::Installing);
+        if app.is_self() {
+            let real = system::file_version(&file);
+            if real.and_then(|v| app.compare(&v, version)).is_none_or(|o| o.is_ne()) {
+                return Err(format!("Ese archivo no es la {version}. No lo instalo."));
+            }
+        }
         let placed = install::apply(app, found.copy.as_ref(), &file)?;
+        if app.is_self() {
+            self.renewed = Some(Renewed { version: version.to_owned(), asked });
+            return Ok(format!("actualizada a la {version}"));
+        }
         if let Some(known) = self.state.custom.iter_mut().find(|a| a.id == app.id) {
             known.kind = kind;
         }
@@ -670,7 +701,7 @@ mod tests {
 
     #[test]
     fn a_replaced_file_or_a_new_owner_blocks_the_version() {
-        let app = catalog::builtin().remove(0);
+        let mut app = catalog::builtin().remove(0);
         let mut digests = BTreeMap::new();
         let mut check = |release: Release| {
             let mut list = [release];
@@ -682,6 +713,10 @@ mod tests {
         assert!(check(release('b', "gelenmedya")).unwrap().contains("cambió"));
         assert!(check(release('a', "otro")).unwrap().contains("otro"));
         assert_eq!(check(release('a', "gelenmedya")), None);
+        app.heirs = vec!["casa-nueva".into()];
+        let mut moved = [release('a', "Casa-Nueva"), release('a', "otro")];
+        vet(&app, &mut moved, &mut BTreeMap::new());
+        assert!(moved[0].blocked.is_none() && moved[1].blocked.is_some());
     }
 
     #[test]
