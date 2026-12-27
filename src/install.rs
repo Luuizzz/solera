@@ -70,16 +70,16 @@ fn swap(exe: &Path, fill: impl FnOnce(&mut fs::File) -> Result<(), String>) -> R
 
 fn swap_with(exe: &Path, file: &Path) -> Result<(), String> {
     swap(exe, |to| {
-        let mut from = fs::File::open(file).map_err(|e| format!("Perdí la descarga: {e}"))?;
+        let mut from = fs::File::open(file).map_err(|e| format!("No se encontró la descarga: {e}"))?;
         std::io::copy(&mut from, to).map(drop).map_err(|e| format!("No pude copiar la versión nueva: {e}"))
     })
 }
 
-/// Saca del zip solo el ejecutable, como hace la propia app. Los datos de la portátil no se tocan.
+/// Saca del zip solo el ejecutable, como hace la propia app. Los datos de la portable no se tocan.
 fn swap_from_zip(exe: &Path, file: &Path, name: &str) -> Result<(), String> {
     let odd = "El zip no trae lo que esperaba.";
     swap(exe, |to| {
-        let from = fs::File::open(file).map_err(|e| format!("Perdí la descarga: {e}"))?;
+        let from = fs::File::open(file).map_err(|e| format!("No se encontró la descarga: {e}"))?;
         let mut zip = zip::ZipArchive::new(from).map_err(|_| odd)?;
         let mut entry = zip.by_name(name).map_err(|_| odd)?;
         let size = entry.size();
@@ -130,7 +130,7 @@ pub fn apply(app: &App, copy: Option<&Copy>, file: &Path) -> Result<Option<PathB
             return Ok(Some(exe));
         }
         (Kind::Velopack, _) => match copy {
-            // El `Update.exe` de la app cambia solo la carpeta `current`, esté instalada o sea portátil.
+            // El `Update.exe` de la app cambia solo la carpeta `current`, esté instalada o sea portable.
             Some(copy) => {
                 let mut list = args(&["--silent", "apply", "--norestart", "--package"]);
                 list.push(file.into());
@@ -142,7 +142,7 @@ pub fn apply(app: &App, copy: Option<&Copy>, file: &Path) -> Result<Option<PathB
             swap_from_zip(&copy.exe, file, &app.exe)?;
             return Ok(None);
         }
-        (_, Some(_)) => return Err("Esta copia es portátil y ese archivo es un instalador. No la toco.".into()),
+        (_, Some(_)) => return Err("Esta copia es portable y ese archivo es un instalador. No la toco.".into()),
         // Igual que su propio actualizador: prepara los archivos aparte y su ayudante los cambia de una vez.
         (Kind::Inno, None) if app.id == "zed" && copy.is_some_and(|c| c.root.join(ZED_HELPER).is_file()) => {
             let root = copy.map(|c| c.root.clone()).unwrap_or_default();
@@ -235,7 +235,7 @@ mod tests {
         assert_eq!(fs::read_to_string(dir.join("portable.txt")).unwrap(), "mío");
         let setup = dir.join("aeri-setup-0.5.0.exe");
         fs::write(&setup, "x").unwrap();
-        assert!(apply(&app, Some(&copy), &setup).unwrap_err().contains("portátil"));
+        assert!(apply(&app, Some(&copy), &setup).unwrap_err().contains("portable"));
         fs::remove_dir_all(dir).unwrap();
     }
 }

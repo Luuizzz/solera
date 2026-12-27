@@ -141,9 +141,13 @@ fn status(view: &View, automatic: bool, general: Days, now: i64) -> (String, Col
         let age = ago(now - ready.since);
         return match (&view.found.copy, view.running) {
             (None, _) => (format!("La {} salió {age}. Lista para instalar", ready.version), TEXT_2),
-            (_, true) => {
-                (format!("La {} está lista. Se pone cuando cierres la app, también junto al reloj", ready.version), WARN)
-            }
+            (_, true) => (
+                format!(
+                    "La {} está lista. Se instala cuando cierres la app del todo, también en la bandeja del sistema",
+                    ready.version
+                ),
+                WARN,
+            ),
             _ if machine => (format!("La {} está lista. Pide permiso de administrador: pulsa Actualizar", ready.version), WARN),
             _ if alone => (format!("La {} está lista y se instala en un momento", ready.version), OK),
             _ => (format!("La {} salió {age}. Lista para actualizar", ready.version), OK),
@@ -213,8 +217,10 @@ impl Solera {
         if closing && self.snap.settings.to_tray && self.tray.is_shown() {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             if !std::mem::replace(&mut self.tray_noted, true) {
-                self.tray
-                    .notify("Solera sigue abierta", "Está aquí, junto al reloj. Para cerrarla del todo, clic derecho y «Salir»");
+                self.tray.notify(
+                    "Solera sigue abierta",
+                    "Está en la bandeja del sistema. Para cerrarla del todo, clic derecho y «Salir»",
+                );
             }
             self.hidden = true;
             ctx.send_viewport_cmd(ViewportCommand::Visible(false));
@@ -337,7 +343,12 @@ impl Solera {
             card(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.set_min_height(30.0);
-                    label(ui, "¿Usas otra app de GitHub? Pega su enlace y Solera la cuida igual.", theme::regular(13.0), TEXT_2);
+                    label(
+                        ui,
+                        "¿Usas otra app de GitHub? Pega su enlace y Solera también la actualiza.",
+                        theme::regular(13.0),
+                        TEXT_2,
+                    );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if text_button(ui, icon::PLUS, "Pegar enlace").clicked() {
                             self.engine.send(Order::Forget);
@@ -394,7 +405,7 @@ impl Solera {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(&app.name).font(theme::semibold(15.0)));
                             if let Some(copy) = &view.found.copy {
-                                let form = if copy.form == Form::Portable { "Portátil" } else { "Instalada" };
+                                let form = if copy.form == Form::Portable { "Portable" } else { "Instalada" };
                                 chip(ui, &format!("{form} {}", copy.version), TEXT_2);
                             }
                         });
@@ -459,9 +470,9 @@ impl Solera {
                     ui.horizontal(|ui| {
                         ui.set_min_height(30.0);
                         ui.label(RichText::new(icon::ALERT).font(theme::icons(13.0)).color(WARN));
-                        let text = "Se actualiza sola al salir la versión y se salta la espera.";
+                        let text = "Se actualiza por su cuenta, sin esperar los días.";
                         ui.label(RichText::new(text).font(theme::regular(12.5)).color(TEXT_2));
-                        if text_button(ui, icon::LOCK, "Apagar").clicked() {
+                        if text_button(ui, icon::LOCK, "Desactivar").clicked() {
                             self.engine.send(Order::OwnUpdater { id: id(), on: false });
                         }
                     });
@@ -512,17 +523,17 @@ impl Solera {
                 }
             }
             ui.separator();
-            if !app.portable.is_empty() && item(ui, "Señalar mi copia portátil…") {
+            if !app.portable.is_empty() && item(ui, "Elegir mi copia portable…") {
                 let title = format!("Elige {}", app.exe);
                 if let Some(path) = rfd::FileDialog::new().set_title(title).add_filter("Programa", &["exe"]).pick_file() {
                     self.engine.send(Order::Locate(id(), Some(path)));
                 }
             }
             let portable = view.found.copy.as_ref().is_some_and(|c| c.form == Form::Portable);
-            if (portable || view.found.hands_off) && item(ui, "Olvidar esa copia portátil") {
+            if (portable || view.found.hands_off) && item(ui, "Dejar de gestionar esa copia portable") {
                 self.engine.send(Order::Locate(id(), None));
             }
-            if view.updates_itself == Some(false) && item(ui, "Devolverle su actualización propia") {
+            if view.updates_itself == Some(false) && item(ui, "Volver a activar su actualización automática") {
                 self.engine.send(Order::OwnUpdater { id: id(), on: true });
             }
             if item(ui, "Quitar de la lista (no la desinstala)") {
@@ -562,9 +573,10 @@ impl Solera {
     }
 
     fn settings(&mut self, ui: &mut Ui) {
-        Self::header(ui, "Ajustes", "Valen para todas las apps. Cada una puede tener los suyos en su menú", |_| {});
+        Self::header(ui, "Ajustes", "Se aplican a todas las apps. En el menú de cada una puedes cambiar los suyos", |_| {});
         let mut new = self.snap.settings;
         let row = |ui: &mut Ui, title: &str, text: &str, add: &mut dyn FnMut(&mut Ui)| {
+            ui.spacing_mut().item_spacing.y = 20.0;
             ui.horizontal(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width((ui.available_width() - 250.0).max(200.0));
@@ -574,7 +586,6 @@ impl Solera {
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| add(ui));
             });
-            ui.add_space(8.0);
         };
         let days = |ui: &mut Ui, value: &mut u32, range: std::ops::RangeInclusive<u32>, name: &str| {
             let (low, high) = (*range.start(), *range.end());
@@ -596,28 +607,33 @@ impl Solera {
                 row(ui, "Avisarme a los", text, &mut |ui| days(ui, &mut new.days.notify, 0..=30, "avisar"));
                 let text = "Se instala la versión más nueva que ya tenga estos días, aunque haya otra más reciente.";
                 row(ui, "Instalar a los", text, &mut |ui| days(ui, &mut new.days.install, 0..=60, "instalar"));
-                let text = "Apagado, Solera informa y avisa, pero no instala nada hasta que lo pidas.";
+                let text = "Si lo desactivas, Solera informa y avisa, pero no instala nada hasta que lo pidas.";
                 row(ui, "Actualizar sin preguntar", text, &mut |ui| {
                     switch(ui, &mut new.automatic, "Actualizar sin preguntar", ACCENT);
                 });
             });
             card(ui, |ui| {
-                row(ui, "Iniciar con Windows", "Empieza junto al reloj, sin abrir la ventana.", &mut |ui| {
+                row(ui, "Iniciar con Windows", "Empieza en la bandeja del sistema, sin abrir la ventana.", &mut |ui| {
                     switch(ui, &mut startup, "Iniciar con Windows", ACCENT);
                 });
-                row(ui, "Al cerrar, seguir junto al reloj", "Hace falta para que los avisos lleguen.", &mut |ui| {
-                    switch(ui, &mut new.to_tray, "Seguir junto al reloj", ACCENT);
-                });
+                row(
+                    ui,
+                    "Al cerrar, seguir en la bandeja del sistema",
+                    "Queda entre los iconos al lado de la hora y sigue avisando.",
+                    &mut |ui| {
+                        switch(ui, &mut new.to_tray, "Seguir en la bandeja del sistema", ACCENT);
+                    },
+                );
             });
             card(ui, |ui| {
-                let text = "Guarda tus apps en un archivo para otra PC o para pasárselas a alguien. Las personales no van.";
+                let text = "Exporta tus apps a un archivo para otra PC o para compartirlas. Las personales no se incluyen.";
                 row(ui, "Mi lista", text, &mut |ui| {
-                    if text_button(ui, icon::DOWNLOAD, "Traer").clicked()
+                    if text_button(ui, icon::DOWNLOAD, "Importar").clicked()
                         && let Some(path) = rfd::FileDialog::new().add_filter("Lista de Solera", &["json"]).pick_file()
                     {
                         self.engine.send(Order::Import(path));
                     }
-                    if text_button(ui, icon::SHARE, "Guardar").clicked()
+                    if text_button(ui, icon::SHARE, "Exportar").clicked()
                         && let Some(path) = rfd::FileDialog::new()
                             .set_file_name("mi-lista.json")
                             .add_filter("Lista de Solera", &["json"])
@@ -706,7 +722,7 @@ impl Solera {
             if let Some(p) = found {
                 ui.add_space(4.0);
                 ui.label(RichText::new(format!("{} {}", p.repo, p.version)).font(theme::medium(13.5)));
-                label(ui, "¿Qué archivo es el de tu Windows?", theme::regular(12.5), TEXT_2);
+                label(ui, "¿Qué archivo quieres usar?", theme::regular(12.5), TEXT_2);
                 for (i, name) in p.files.iter().enumerate().take(6) {
                     if ui.radio(adding.file == i, RichText::new(name).font(theme::regular(13.0))).clicked() {
                         (adding.file, adding.installer) = (i, None);
@@ -715,13 +731,13 @@ impl Solera {
                 let file = &p.files[adding.file.min(p.files.len() - 1)];
                 let installer = adding.installer.get_or_insert_with(|| catalog::is_installer(file));
                 let mut kind = usize::from(!*installer);
-                if segmented(ui, "Tipo de archivo", &["Instalador", "Programa suelto"], &mut kind) {
+                if segmented(ui, "Tipo de archivo", &["Instalador", "Portable"], &mut kind) {
                     *installer = kind == 0;
                 }
                 if !App::is_known(p.repo_id) {
                     label(
                         ui,
-                        "Solera no conoce este proyecto. Asegúrate de que te fías de su autor.",
+                        "Solera no conoce este proyecto. Añádelo solo si confías en su autor.",
                         theme::regular(12.5),
                         TEXT_3,
                     );

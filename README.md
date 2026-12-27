@@ -10,15 +10,15 @@ Los plazos se cambian en Ajustes, y cada app puede ir sin espera o instalar solo
 
 ## Añadir una app
 
-Pulsa «Añadir de GitHub» y pega el enlace, por ejemplo `https://github.com/seerge/g-helper`. Vale cualquier proyecto público que publique en sus releases un `.exe` o un `.msi` de 64 bits. Si solo publica un `.zip`, todavía no.
+Pulsa «Añadir de GitHub» y pega el enlace, por ejemplo `https://github.com/seerge/g-helper`. Sirve cualquier proyecto público que tenga en sus releases un `.exe` o un `.msi` de 64 bits. Los que solo publican un `.zip` todavía no se admiten.
 
 Solo cuentan las versiones estables. Las que el autor marca como «Pre-release» o etiqueta como `-beta`, `-rc` o `-nightly` se descartan.
 
-Usa el proyecto original y no un fork, y añade solo autores de los que te fíes.
+Usa el proyecto original y no un fork, y añade solo autores en los que confíes.
 
-Solera puede apagar la actualización propia de rustyfiles, Aeri y Zed. En las apps que añadas tú, eso se apaga desde la propia app.
+Solera puede desactivar la actualización automática de rustyfiles, Aeri y Zed. En las apps que añadas tú, eso se cambia dentro de la propia app.
 
-## Vienen de serie
+## Apps incluidas
 
 rustyfiles, Aeri (antes ytm-rs) y Zed. Rays Tuner va en «Personales», que no entra en «Instalar todo» ni en la lista que se comparte.
 
@@ -31,7 +31,7 @@ La lista se guarda y se abre desde Ajustes, para llevarla a otra PC o pasársela
 - La espera cuenta desde la subida del archivo si es posterior a la publicación.
 - Justo antes de instalar comprueba que la versión sigue publicada.
 - Nunca cierra una app abierta: espera a que la cierres.
-- Distingue la copia instalada de la portátil. Si no reconoce una copia, no la toca.
+- Distingue la copia instalada de la portable. Si no reconoce una copia, no la toca.
 
 El SHA-256 detecta archivos alterados, no a un autor comprometido. Contra eso está la espera.
 

@@ -1,5 +1,5 @@
 //! Qué copia de cada app hay en el equipo y de qué forma está puesta.
-//! Instalar encima de una portátil la rompería, así que una copia que no se reconoce no se toca.
+//! Instalar encima de una portable la rompería, así que una copia que no se reconoce no se toca.
 
 use std::path::{Path, PathBuf};
 
@@ -12,7 +12,7 @@ use crate::version;
 pub struct Copy {
     pub version: String,
     pub form: Form,
-    /// Carpeta de la app. En una portátil, la que se mueve entera.
+    /// Carpeta de la app. En una portable, la que se mueve entera.
     pub root: PathBuf,
     pub exe: PathBuf,
     pub machine: bool,
@@ -48,10 +48,10 @@ fn velopack_version(root: &Path) -> Option<String> {
     Some(text[from..].split('<').next()?.trim().to_owned())
 }
 
-/// Reconoce una copia portátil por las marcas que deja cada app.
+/// Reconoce una copia portable por las marcas que deja cada app.
 pub fn portable(app: &App, exe: &Path) -> Result<Copy, String> {
     if !exe.is_file() {
-        return Err(format!("La copia portátil ya no está en {}.", exe.display()));
+        return Err(format!("La copia portable ya no está en {}.", exe.display()));
     }
     let dir = exe.parent().ok_or("No entiendo esa ruta.")?.to_owned();
     let unknown = || format!("No reconozco la copia de {}. No la toco para no romperla.", dir.display());
@@ -68,11 +68,11 @@ pub fn portable(app: &App, exe: &Path) -> Result<Copy, String> {
         (_, "aeri") if dir.join("portable.txt").is_file() => (dir.clone(), system::file_version(exe)),
         _ => return Err(unknown()),
     };
-    let version = version.filter(|v| version::is_version(v)).ok_or("No pude leer la versión de la copia portátil.")?;
+    let version = version.filter(|v| version::is_version(v)).ok_or("No pude leer la versión de la copia portable.")?;
     Ok(Copy { version, form: Form::Portable, root, exe: exe.to_owned(), machine: false })
 }
 
-/// `located` es la portátil que se señaló a mano o que se vio abierta alguna vez.
+/// `located` es la portable que se señaló a mano o que se vio abierta alguna vez.
 pub fn find(app: &App, entries: &[Entry], processes: &[Process], located: Option<&Path>) -> (Found, Option<PathBuf>) {
     let registered = registered(app, entries);
     if let Some(path) = located {
@@ -81,7 +81,7 @@ pub fn find(app: &App, entries: &[Entry], processes: &[Process], located: Option
             Err(note) => Found { copy: None, note: Some(note), hands_off: true },
         };
         if let Some(other) = registered.filter(|_| found.copy.is_some()) {
-            found.note = Some(format!("También está instalada, en la {}. Aquí gestiono la portátil.", other.version));
+            found.note = Some(format!("También está instalada, en la {}. Aquí gestiono la portable.", other.version));
         }
         return (found, None);
     }
@@ -129,7 +129,7 @@ mod tests {
         fs::write(&exe, "").unwrap();
         fs::write(dir.join("Update.exe"), "").unwrap();
         fs::write(dir.join("current").join("sq.version"), "<package><version>1.3.2</version></package>").unwrap();
-        assert!(portable(&app("rustyfiles"), &exe).is_err(), "sin la marca no es portátil");
+        assert!(portable(&app("rustyfiles"), &exe).is_err(), "sin la marca no es portable");
         fs::write(dir.join(".portable"), "").unwrap();
         let copy = portable(&app("rustyfiles"), &exe).unwrap();
         assert_eq!((copy.version.as_str(), copy.form, copy.root), ("1.3.2", Form::Portable, dir.clone()));
