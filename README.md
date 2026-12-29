@@ -53,4 +53,4 @@ En Ubuntu 24.04, con `mingw-w64`: `./compilar.sh`. Deja `target/salida/solera.ex
 
 `cargo test` pasa las pruebas. La opción `--features pruebas` permite usar otro servidor y otra fecha; el `.exe` que se reparte no la lleva.
 
-Licencia MIT.
+Proyecto de [Luuizzz](https://github.com/Luuizzz), hecho con ayuda de Claude. Licencia MIT.

@@ -6,6 +6,8 @@ rust-version = "1.95"
 publish = false
 license = "MIT"
 description = "Hub para instalar y actualizar con prudencia apps de GitHub en Windows"
+authors = ["Luuizzz"]
+repository = "https://github.com/Luuizzz/solera"
 
 [features]
 # Solo para probar: permite otra dirección de GitHub y otra fecha. El .exe publicado no la lleva.
